@@ -21,6 +21,7 @@ from execution.rate_limiter import BucketType, RateLimiter
 from logging_.structured_logger import logger
 from strategy.base_strategy import Signal
 from trading.kalshi_order_v2 import (
+    CANCEL_ORDER_V2_PATH,
     CREATE_ORDER_V2_PATH,
     build_create_order_v2_body,
     normalize_time_in_force,
@@ -212,6 +213,7 @@ class ExecutionManager:
                     self._limiter.reset_backoff(BucketType.WRITE)
                     raw = await resp.json()
                     order = parse_create_order_v2_response(raw)
+                    order["ticker"] = signal.ticker
                     self._open_orders[order.get("order_id", client_order_id)] = order
                     return order
 
@@ -226,19 +228,25 @@ class ExecutionManager:
                     return None
         return None
 
-    async def cancel_order(self, order_id: str) -> bool:
+    async def cancel_order(self, order_id: str, ticker: str | None = None) -> bool:
         """Cancel a single resting order by ID. Returns True on success."""
         if self._session is None or self._session.closed:
             return False
 
-        path      = f"/portfolio/orders/{order_id}"
+        path      = f"{CANCEL_ORDER_V2_PATH}/{order_id}"
         sign_path = f"/trade-api/v2{path}"
         headers   = self._creds.sign_request("DELETE", sign_path)
+        market    = ticker or (self._open_orders.get(order_id) or {}).get("ticker")
+        params: dict[str, Any] = {}
+        if market:
+            params["market_ticker"] = market
+            params["exchange_index"] = -1
 
         async with self._limiter.throttle(BucketType.WRITE):
             try:
                 resp = await self._session.delete(
                     f"{config.BASE_URL}{path}",
+                    params=params or None,
                     headers=headers,
                 )
 

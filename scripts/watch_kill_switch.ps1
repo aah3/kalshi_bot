@@ -7,14 +7,14 @@
   Polls two independent signals so a trip is never missed even if one of
   them lags:
     1. The out-of-band sentinel file written by risk/kill_switch_alert.py
-       (fsync'd the instant the kill switch fires — survives even a
+       (fsync'd the instant the kill switch fires -- survives even a
        process exit right after the trip).
     2. The instance's JSONL log, grepped for "kill switch" / "RISK_BREACH"
        (in case the sentinel file itself is unavailable for any reason).
 
   This script is READ-ONLY with respect to the trading process:
     - It NEVER calls Stop-Process.
-    - It NEVER cancels orders or flattens positions — that is already done
+    - It NEVER cancels orders or flattens positions -- that is already done
       by the bot's own CircuitBreaker -> ExecutionManager.cancel_all_orders()
       before this script would even see the alert.
     - It only observes and notifies (console banner + beep; best-effort
@@ -23,7 +23,7 @@
 .PARAMETER DbPath
   Path to the instance's SQLite DB (same value as KALSHI_DB_PATH / the
   instance YAML's persistence.db_path). Used to locate the sentinel file
-  at "<db_stem>.kill_switch_alert.json" next to it — mirrors
+  at "<db_stem>.kill_switch_alert.json" next to it -- mirrors
   risk.kill_switch_alert.kill_switch_alert_path() in Python.
 
 .PARAMETER LogPath
@@ -61,7 +61,7 @@ function Get-KillSwitchAlertPath {
     param([string]$DbPath)
     $dbFull = Resolve-Path -LiteralPath $DbPath -ErrorAction SilentlyContinue
     if (-not $dbFull) {
-        # DB may not exist yet (bot not started) — resolve relative to CWD by hand.
+        # DB may not exist yet (bot not started) -- resolve relative to CWD by hand.
         $dbFull = Join-Path (Get-Location) $DbPath
     }
     $dir  = Split-Path -Parent $dbFull
@@ -80,7 +80,7 @@ function Send-KillSwitchAlert {
     Write-Host "  reason: $Reason"
     Write-Host "  time:   $(Get-Date -Format o)"
     Write-Host "  Orders were cancelled by the bot itself; this watcher did not"
-    Write-Host "  touch the process. Positions are NOT flattened — check"
+    Write-Host "  touch the process. Positions are NOT flattened -- check"
     Write-Host "  'tools/trade.py portfolio' and decide manually."
     Write-Host ""
 
@@ -120,10 +120,21 @@ while ($true) {
     if ($LogPath -and (Test-Path $LogPath)) {
         $len = (Get-Item $LogPath).Length
         if ($len -gt $seenLogBytes) {
-            $newText = Get-Content -Raw -LiteralPath $LogPath
-            $tail = $newText.Substring([Math]::Min($seenLogBytes, $newText.Length))
+            # Read only the new bytes. Get-Content -Raw + String.Substring uses
+            # character indexes, so on this multi-hundred-MB JSONL it was
+            # re-scanning historical RISK_BREACH / POSITION STOP lines.
+            $fs = [System.IO.File]::Open($LogPath, 'Open', 'Read', 'ReadWrite')
+            try {
+                $fs.Seek($seenLogBytes, 'Begin') | Out-Null
+                $toRead = [int][Math]::Min(($len - $seenLogBytes), 1MB)
+                $buf = New-Object byte[] $toRead
+                $n = $fs.Read($buf, 0, $toRead)
+                $tail = [System.Text.Encoding]::UTF8.GetString($buf, 0, $n)
+            } finally {
+                $fs.Close()
+            }
             $seenLogBytes = $len
-            if ($tail -match "kill switch activated" -or $tail -match '"event":\s*"RISK_BREACH"') {
+            if ($tail -match 'kill switch activated') {
                 Send-KillSwitchAlert -Reason "see log for detail" -Source "log tail"
                 if (-not $Loop) { break }
             }

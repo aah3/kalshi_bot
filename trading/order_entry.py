@@ -47,6 +47,7 @@ from discovery.orderbook_parse import market_order_yes_price, worst_market_fill_
 from execution.rate_limiter import BucketType, RateLimiter
 from logging_.structured_logger import logger
 from trading.kalshi_order_v2 import (
+    CANCEL_ORDER_V2_PATH,
     CREATE_ORDER_V2_PATH,
     build_create_order_v2_body,
     parse_create_order_v2_response,
@@ -597,15 +598,21 @@ class OrderEntry:
             raw = await resp.json()
             return [self._parse_order_status(o) for o in raw.get("orders", [])]
 
-    async def cancel_order(self, order_id: str) -> bool:
+    async def cancel_order(self, order_id: str, ticker: str | None = None) -> bool:
         """Cancel a specific resting order. Returns True on success."""
-        path    = f"/portfolio/orders/{order_id}"
+        path    = f"{CANCEL_ORDER_V2_PATH}/{order_id}"
         headers = self._creds.sign_request("DELETE", f"/trade-api/v2{path}")
+        params: dict[str, Any] = {}
+        if ticker:
+            params["market_ticker"] = ticker
+            params["exchange_index"] = -1
 
         async with self._limiter.throttle(BucketType.WRITE):
             try:
                 resp = await self._session.delete(
-                    f"{config.BASE_URL}{path}", headers=headers
+                    f"{config.BASE_URL}{path}",
+                    params=params or None,
+                    headers=headers,
                 )
                 success = resp.status in (200, 204)
                 if success:

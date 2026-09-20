@@ -5,30 +5,27 @@ Kalshi REST v2 order-create request/response helpers shared by
 ``ExecutionManager`` (strategy-driven orders) and ``OrderEntry`` (manual
 order placement via ``tools/trade.py``).
 
-Endpoint:  POST /portfolio/orders
-Signed as: /trade-api/v2/portfolio/orders
+Endpoint:  POST /portfolio/events/orders
+Signed as: /trade-api/v2/portfolio/events/orders
+
+Kalshi retired POST /portfolio/orders (HTTP 410 deprecated_v1_order_endpoint).
+V2 uses a single-book bid/ask side and fixed-point dollar prices.
 
 ────────────────────────────────────────────────────────────────────────────
 REQUEST BODY (subset actually used by this bot)
 ────────────────────────────────────────────────────────────────────────────
 
-  ticker            string   market ticker
-  client_order_id   string   our idempotency key (UUID)
-  action            "buy" | "sell"
-  side              "yes" | "no"
-  type              "limit" | "market"
-  count             integer  whole contracts (Kalshi requires an integer here)
-  count_fp          string   optional fractional count, e.g. "27.31", only
-                              sent when the size does not land on a whole
-                              contract (sub-$1 sizing)
-  yes_price         integer  cents, required for YES limit/market-cap orders
-  no_price          integer  cents, required for NO limit/market-cap orders
-  post_only         bool     true for resting GTC limit orders — never take
-                              liquidity, only add it
-  expiration_ts     integer  unix seconds; omitted = good-till-cancelled
+  ticker                       string   market ticker
+  client_order_id              string   our idempotency key (UUID)
+  side                         "bid" | "ask"  (YES book: bid=buy YES, ask=sell YES)
+  count                        string   contracts, 2dp, e.g. "1.00" / "0.69"
+  price                        string   YES price in dollars, e.g. "0.1000"
+  time_in_force                "good_till_canceled" | "immediate_or_cancel" | "fill_or_kill"
+  self_trade_prevention_type   "taker_at_cross" | "maker"
+  post_only                    bool     optional; resting GTC only
 
-See ``scripts/test_auth_orders.py`` for a live signature probe against this
-same endpoint/body shape.
+Callers still speak yes/no + buy/sell; ``build_create_order_v2_body`` maps
+that onto the V2 wire shape.
 """
 
 from __future__ import annotations
@@ -38,7 +35,8 @@ from typing import Any
 
 # ── Endpoint ──────────────────────────────────────────────────────────────────
 
-CREATE_ORDER_V2_PATH: str = "/portfolio/orders"
+CREATE_ORDER_V2_PATH: str = "/portfolio/events/orders"
+CANCEL_ORDER_V2_PATH: str = "/portfolio/events/orders"
 
 
 # ── Time-in-force normalisation ──────────────────────────────────────────────
@@ -94,6 +92,52 @@ def kalshi_order_count_fields(contracts: float) -> tuple[int, str]:
     return whole, f"{count_fp:.2f}"
 
 
+# ── Legacy yes/no → V2 bid/ask + dollar price ────────────────────────────────
+
+def legacy_book_side(action: str, side: str) -> str:
+    """
+    Map buy/sell × yes/no onto the V2 YES-only book.
+
+    bid = buy YES; ask = sell YES (economically equivalent to buy NO at 1-price).
+    """
+    action_key = (action or "").strip().lower()
+    side_key = (side or "").strip().lower()
+    if side_key not in ("yes", "no"):
+        raise ValueError(f"side must be 'yes' or 'no', got {side!r}")
+    if action_key not in ("buy", "sell"):
+        raise ValueError(f"action must be 'buy' or 'sell', got {action!r}")
+    if side_key == "yes":
+        return "bid" if action_key == "buy" else "ask"
+    return "ask" if action_key == "buy" else "bid"
+
+
+def yes_price_cents_from_legacy(
+    side: str,
+    yes_price: int | None = None,
+    no_price: int | None = None,
+) -> int:
+    """Convert a legacy yes_price / no_price pair into YES cents (1-99)."""
+    side_key = (side or "").strip().lower()
+    if side_key == "yes":
+        if yes_price is not None:
+            return int(yes_price)
+        if no_price is not None:
+            return 100 - int(no_price)
+        raise ValueError("yes_price_cents_from_legacy requires yes_price for YES side")
+    if side_key == "no":
+        if no_price is not None:
+            return 100 - int(no_price)
+        if yes_price is not None:
+            # ExecutionManager limit-NO path already converted to YES cents.
+            return int(yes_price)
+        raise ValueError("yes_price_cents_from_legacy requires no_price for NO side")
+    raise ValueError(f"side must be 'yes' or 'no', got {side!r}")
+
+
+def _dollars_from_cents(cents: int) -> str:
+    return f"{int(cents) / 100.0:.4f}"
+
+
 # ── Request body ──────────────────────────────────────────────────────────────
 
 def build_create_order_v2_body(
@@ -108,20 +152,10 @@ def build_create_order_v2_body(
     post_only:       bool       = False,
 ) -> dict[str, Any]:
     """
-    Build the JSON body for ``POST /portfolio/orders``.
+    Build the JSON body for ``POST /portfolio/events/orders``.
 
-    Exactly one of ``yes_price`` / ``no_price`` should be set — Kalshi
-    always prices in YES-cents, so a NO order is submitted as ``no_price``
-    (the caller is responsible for the 100-minus-YES conversion; see
-    ``ExecutionManager.submit_order`` / ``OrderEntry.place_order``).
-
-    ``time_in_force`` is this bot's own abstraction:
-      - good_till_canceled  -> resting "limit" order, no expiration
-      - immediate_or_cancel -> "market" order — fill what's available now,
-                                cancel the remainder
-      - fill_or_kill        -> same wire shape as IOC; the caller must
-                                verify a complete fill and treat a partial
-                                fill as a failure
+    Callers still pass yes/no + buy/sell and integer-cent prices; this helper
+    emits the V2 wire shape (bid/ask, dollar ``price``, string ``count``).
     """
     if side not in ("yes", "no"):
         raise ValueError(f"side must be 'yes' or 'no', got {side!r}")
@@ -130,36 +164,24 @@ def build_create_order_v2_body(
     if yes_price is None and no_price is None:
         raise ValueError("build_create_order_v2_body requires yes_price or no_price")
 
-    tif        = normalize_time_in_force(time_in_force)
-    order_type = "limit" if tif == "good_till_canceled" else "market"
-    count, count_fp = kalshi_order_count_fields(contracts)
+    tif = normalize_time_in_force(time_in_force)
+    _, count_fp = kalshi_order_count_fields(contracts)
+    yes_cents = yes_price_cents_from_legacy(
+        side=side, yes_price=yes_price, no_price=no_price
+    )
 
     body: dict[str, Any] = {
-        "ticker":          ticker,
+        "ticker": ticker,
         "client_order_id": client_order_id,
-        "action":          action,
-        "side":            side,
-        "type":            order_type,
-        "count":           count,
+        "side": legacy_book_side(action, side),
+        "count": count_fp,
+        "price": _dollars_from_cents(yes_cents),
+        "time_in_force": tif,
+        "self_trade_prevention_type": "taker_at_cross",
     }
 
-    # Only send count_fp when it carries information beyond the whole count
-    # (i.e. a genuinely fractional size) — keeps whole-contract order bodies
-    # identical to the historically-verified probe in scripts/test_auth_orders.py.
-    if count_fp != f"{count}.00":
-        body["count_fp"] = count_fp
-
-    if yes_price is not None:
-        body["yes_price"] = int(yes_price)
-    if no_price is not None:
-        body["no_price"] = int(no_price)
-
-    if order_type == "limit":
-        body["post_only"] = bool(post_only)
-    elif tif == "fill_or_kill":
-        # Kalshi's market orders are IOC by default; mark FOK explicitly so
-        # the exchange rejects rather than partially fills.
-        body["time_in_force"] = "fill_or_kill"
+    if post_only and tif == "good_till_canceled":
+        body["post_only"] = True
 
     return body
 
@@ -168,15 +190,37 @@ def build_create_order_v2_body(
 
 def parse_create_order_v2_response(raw: dict[str, Any]) -> dict[str, Any]:
     """
-    Normalise ``POST /portfolio/orders`` responses.
+    Normalise create-order responses.
 
-    Kalshi wraps the created order in an ``{"order": {...}}`` envelope;
-    some sandbox/mocked responses return the order fields at the top level.
-    Always returns a flat dict so callers can do ``order.get("order_id")``.
+    V2 returns ``{order_id, fill_count, remaining_count, ...}`` at the top
+    level. Legacy wrappers used ``{"order": {...}}``. Always returns a flat
+    dict so callers can do ``order.get("order_id")``. When the V2 fill/remain
+    counts are present and ``status`` is missing, synthesise ``executed`` /
+    ``resting`` / ``canceled`` so existing blotter/status code keeps working.
     """
     if not isinstance(raw, dict):
         return {}
-    order = raw.get("order")
-    if isinstance(order, dict):
-        return dict(order)
-    return dict(raw)
+    wrapped = raw.get("order")
+    if isinstance(wrapped, dict):
+        return dict(wrapped)
+
+    order = dict(raw)
+    if "status" in order:
+        return order
+
+    if "fill_count" in order or "remaining_count" in order:
+        try:
+            fill = float(order.get("fill_count") or 0)
+        except (TypeError, ValueError):
+            fill = 0.0
+        try:
+            remaining = float(order.get("remaining_count") or 0)
+        except (TypeError, ValueError):
+            remaining = 0.0
+        if fill > 0 and remaining <= 0:
+            order["status"] = "executed"
+        elif remaining > 0:
+            order["status"] = "resting"
+        else:
+            order["status"] = "canceled"
+    return order
