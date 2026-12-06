@@ -205,6 +205,9 @@ BLOCK_ENTRIES_ON_LOW_BALANCE: bool = os.getenv(
 
 # Stop-loss time gate: suppress stop orders when more than this many minutes
 # remain before close (gives the position room to rebound mid-event).
+# Sports *GAME-* moneylines skip this gate: Kalshi close_time is settlement,
+# often hours/days after the live match, so a 5-minute window around settlement
+# never opens while the game is in play (T-0014 held through a 14c→2c drop).
 # Set to 0 to disable — stop fires immediately regardless of time remaining.
 STOP_LOSS_CLOSE_WINDOW_MINUTES: float = float(
     os.getenv("KALSHI_STOP_LOSS_CLOSE_WINDOW_MINUTES", "5.0")

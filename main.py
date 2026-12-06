@@ -369,6 +369,7 @@ async def on_tick(tick: dict[str, Any]) -> None:
             return
 
     # Stop-loss time gate: hold the position when there is still time to rebound.
+    # GAME moneylines skip this — Kalshi close_time is settlement, not kickoff/end.
     if phase == "stop_loss":
         from discovery.market_registry import get_market as _get_mkt
         _sl_ok, _sl_reason = check_stop_loss_allowed(

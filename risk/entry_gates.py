@@ -9,6 +9,7 @@ Uses exchange-backed cash balance and market close time from discovery metadata.
 from __future__ import annotations
 
 import config
+from discovery.game_close import is_game_ticker
 from discovery.market_client import MarketSummary
 
 
@@ -34,10 +35,16 @@ def check_stop_loss_allowed(
     a no-op when:
       - threshold_minutes <= 0  (feature disabled)
       - market is None or minutes_to_close is unknown  (fail-open — allow stop)
+      - ticker is a sports ``*GAME-*`` moneyline: Kalshi ``close_time`` is
+        settlement, often hours or days after the live match, so the 5-minute
+        settlement window would hold a dying in-play position until it expires
+        (T-0014: 604m remaining, parent settled, never stopped)
     """
     if threshold_minutes <= 0:
         return True, ""
     if market is None or market.minutes_to_close is None:
+        return True, ""
+    if is_game_ticker(market.ticker):
         return True, ""
     if market.minutes_to_close > threshold_minutes:
         return (
