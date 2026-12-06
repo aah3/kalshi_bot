@@ -310,7 +310,7 @@ Kelly does not hedge automatically — one-shot YES/NO entries based on edge. Us
 
 Relative triggers are capped at **95¢** (`KALSHI_GREEN_UP_HEDGE_TRIGGER_CAP`, default 95) so the complement NO leg stays off 1¢ one-sided books. Entries are skipped when `entry + offset` would exceed that cap.
 
-**Game markets & stop-loss:** Sports `*GAME-*` tickers often report a far-future API `close_time` (settlement) while the match is live. `discovery/game_close.py` adjusts `minutes_to_close` in the market registry during in-play windows so `KALSHI_STOP_LOSS_CLOSE_WINDOW_MINUTES` (default 5) allows stops mid-event instead of wrongly holding through dips.
+**Game markets & stop-loss:** Sports `*GAME-*` tickers often report a far-future API `close_time` (settlement) while the match is live. `check_stop_loss_allowed` skips the close-window gate for those tickers so a stop sell can fire in-play instead of waiting until the last 5 minutes before settlement. `discovery/game_close.py` still adjusts registry `minutes_to_close` for screening when the book looks in-play.
 
 **One-sided books:** Hedge and stop paths use [one-sided order book normalization](#one-sided-order-books). Green-up also caps relative hedge triggers at **95¢** (above) so complement NO legs stay executable.
 

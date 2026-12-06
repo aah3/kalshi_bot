@@ -20,14 +20,21 @@ def _gate_config(**overrides):
     return base
 
 
-def _market(mins_to_close: float) -> MarketSummary:
-    close = datetime.now(timezone.utc) + timedelta(minutes=mins_to_close)
+def _market(
+    mins_to_close: float,
+    *,
+    ticker: str = "TEST-TICKER",
+    series_ticker: str = "SER",
+    minutes_since_update: float = 1.0,
+) -> MarketSummary:
+    now = datetime.now(timezone.utc)
+    close = now + timedelta(minutes=mins_to_close)
     return MarketSummary(
-        ticker="TEST-TICKER",
+        ticker=ticker,
         event_ticker="EVT",
         title="Test",
         category="Sports",
-        series_ticker="SER",
+        series_ticker=series_ticker,
         yes_bid=40,
         yes_ask=42,
         no_bid=58,
@@ -39,7 +46,7 @@ def _market(mins_to_close: float) -> MarketSummary:
         liquidity=10_000,
         status="open",
         close_time=close,
-        updated_at=datetime.now(timezone.utc),
+        updated_at=now - timedelta(minutes=minutes_since_update),
         result=None,
     )
 
@@ -95,3 +102,47 @@ def test_minutes_to_close_from_market(gates):
     m = _market(30.0)
     assert m.minutes_to_close is not None
     assert entry_gates.minutes_to_close("T", m) == m.minutes_to_close
+
+
+# T-0014: GAME moneyline ~10h from Kalshi settlement, stale API updated_time,
+# live book already in the stop zone. Settlement close_time must not suppress.
+_T0014_GAME = "KXNFLGAME-26DEC06LACTB-LAC"
+_SETTLEMENT_CLOSE_MINUTES = 604.1
+
+
+def test_stop_loss_allowed_for_game_ticker_far_from_settlement():
+    m = _market(
+        _SETTLEMENT_CLOSE_MINUTES,
+        ticker=_T0014_GAME,
+        series_ticker="KXNFLGAME",
+        minutes_since_update=5000.0,
+    )
+    ok, reason = entry_gates.check_stop_loss_allowed(m, 5.0)
+    assert ok
+    assert reason == ""
+
+
+def test_stop_loss_suppressed_for_non_game_far_from_close():
+    m = _market(
+        _SETTLEMENT_CLOSE_MINUTES,
+        ticker="KXGOVCA-26-SHIL",
+        series_ticker="KXGOVCA",
+        minutes_since_update=5000.0,
+    )
+    ok, reason = entry_gates.check_stop_loss_allowed(m, 5.0)
+    assert not ok
+    assert "time remaining" in reason
+    assert "threshold 5m" in reason
+
+
+def test_stop_loss_allowed_for_non_game_inside_close_window():
+    m = _market(4.0, ticker="KXGOVCA-26-SHIL", series_ticker="KXGOVCA")
+    ok, reason = entry_gates.check_stop_loss_allowed(m, 5.0)
+    assert ok
+    assert reason == ""
+
+
+def test_stop_loss_fail_open_when_market_missing():
+    ok, reason = entry_gates.check_stop_loss_allowed(None, 5.0)
+    assert ok
+    assert reason == ""

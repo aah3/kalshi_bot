@@ -721,7 +721,11 @@ class GreenUpStrategy(BaseStrategy):
         return self._positions.get(ticker)
 
     def _stop_loss_time_allowed(self, ticker: str) -> tuple[bool, str]:
-        """Return whether the stop-loss time gate permits submitting an exit."""
+        """Return whether the stop-loss time gate permits submitting an exit.
+
+        GAME tickers are allowed even when Kalshi settlement ``close_time`` is
+        hours away — see ``check_stop_loss_allowed``.
+        """
         from discovery.market_registry import get_market
         from risk.entry_gates import check_stop_loss_allowed
 

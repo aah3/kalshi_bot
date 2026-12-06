@@ -912,6 +912,58 @@ def test_stop_loss_suppressed_by_time_gate_stays_entered():
     assert pos.stop_armed_at > 0
 
 
+def test_game_stop_loss_fires_far_from_settlement_close():
+    """GAME moneylines skip the settlement close-window gate (T-0014)."""
+    from datetime import datetime, timedelta, timezone
+
+    from discovery.market_client import MarketSummary
+    from discovery.market_registry import register_markets
+
+    cfg.STOP_LOSS_CLOSE_WINDOW_MINUTES = 5.0
+
+    now = datetime.now(timezone.utc)
+    ticker = "KXNFLGAME-26DEC06LACTB-LAC"
+    register_markets([
+        MarketSummary(
+            ticker=ticker,
+            event_ticker="EVT",
+            title="LAC vs TB",
+            category="Sports",
+            series_ticker="KXNFLGAME",
+            yes_bid=2,
+            yes_ask=3,
+            no_bid=97,
+            no_ask=98,
+            last_price=2,
+            volume=100,
+            volume_24h=100,
+            open_interest=10,
+            liquidity=1000,
+            status="open",
+            close_time=now + timedelta(minutes=604.1),
+            updated_at=now - timedelta(minutes=5000),
+            result=None,
+        )
+    ])
+
+    strat = GreenUpStrategy(
+        stop_loss_cents=10,
+        exit_price_mode=EntryPriceMode.CROSS_SPREAD,
+    )
+    strat.add_watch_ticker(ticker)
+    pos = strat.get_position(ticker)
+    pos.state = PositionState.ENTERED
+    pos.entry_price_cents = 14
+    pos.entry_stake_cents = 14
+    pos.entry_contracts = 1
+    pos.stop_loss_trigger_price = stop_loss_trigger_price(14, 10)
+
+    sig = strat.evaluate(_tick(2, 3, ticker))
+    assert sig is not None
+    assert sig.meta.get("phase") == "stop_loss"
+    assert pos.state == PositionState.STOPPING
+
+
 def test_stopping_without_order_id_retries_stop():
     strat = GreenUpStrategy(
         stop_loss_cents=10,
