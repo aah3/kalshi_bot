@@ -176,7 +176,11 @@ def test_example_prod_yaml_loads():
     assert inst.risk.max_position_cents == 100
     assert inst.risk.max_concurrent_positions == 1
     assert inst.universe.discover.live_only is True
+    assert inst.universe.discover.game_only is True
     assert inst.strategy_params["gu_entry_mode"] == "cross_spread"
+    criteria = criteria_from_instance(inst)
+    assert criteria is not None
+    assert criteria.game_only is True
 
 
 def test_runtime_max_minutes_from_yaml():
@@ -387,6 +391,53 @@ def test_instance_live_windows_rebind_entry_gates(monkeypatch):
     )
     _merge_args_from_instance(inst, args)
     assert args.no_live_only is False
+    assert config.LIVE_MAX_MINUTES_TO_CLOSE == 10080.0
+    assert config.LIVE_MAX_MINUTES_SINCE_UPDATE == 120.0
+
+
+def test_static_instance_rebinds_live_windows(monkeypatch):
+    import config
+    from orchestration.instance_adapter import _merge_args_from_instance
+
+    monkeypatch.setattr(config, "LIVE_MAX_MINUTES_TO_CLOSE", 180.0)
+    monkeypatch.setattr(config, "LIVE_MAX_MINUTES_SINCE_UPDATE", 60.0)
+    data = _minimal_gu()
+    data["universe"]["mode"] = "static"
+    data["universe"]["static_tickers"] = ["KXNFLGAME-26SEP20SEAARI-ARI"]
+    data["universe"]["discover"]["live_only"] = True
+    data["universe"]["discover"]["max_minutes_to_close"] = 10080
+    data["universe"]["discover"]["activity_hours"] = 2
+    inst = parse_strategy_instance(data)
+    args = argparse.Namespace(
+        strategy="green_up",
+        monitor_interval=None,
+        quiet=False,
+        auto_take_profit=False,
+        exit_when_flat=False,
+        exit_on_settle=False,
+        max_runtime_minutes=None,
+        max_concurrent_positions=None,
+        discover=False,
+        tickers=None,
+        entry_max=None,
+        hedge_trigger=None,
+        hedge_offset=None,
+        hedge_mode=None,
+        stop_loss=None,
+        gu_no_entry_max=False,
+        gu_entry_mode=None,
+        gu_exit_mode=None,
+        gu_limit_offset=None,
+        gu_max_spread=None,
+        gu_hedge_style=None,
+        gu_max_cycles=None,
+        model_prob=None,
+        comp_pairs=None,
+        no_live_only=False,
+    )
+    _merge_args_from_instance(inst, args)
+    assert args.discover is False
+    assert args.tickers == "KXNFLGAME-26SEP20SEAARI-ARI"
     assert config.LIVE_MAX_MINUTES_TO_CLOSE == 10080.0
     assert config.LIVE_MAX_MINUTES_SINCE_UPDATE == 120.0
 

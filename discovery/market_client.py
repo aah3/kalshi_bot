@@ -539,6 +539,16 @@ class MarketClient:
                     else:
                         act_ok = True
 
+                    if act_filter and vol_ok and not act_ok:
+                        # Game-day moneylines: volume_24h is the activity signal
+                        # when updated_time lags the tape.
+                        from discovery.game_close import (
+                            game_day_volume_overrides_stale_update,
+                        )
+
+                        if game_day_volume_overrides_stale_update(m):
+                            act_ok = True
+
                     if vol_ok and act_ok:
                         collected.append(m)
                     elif vol_ok and act_filter and not act_ok:

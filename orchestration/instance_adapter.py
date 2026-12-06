@@ -92,6 +92,7 @@ def criteria_from_instance(instance: StrategyInstance) -> TickerCriteria | None:
         competition=d.competition,
         scope=d.scope,
         series_ticker=d.series_ticker,
+        game_only=bool(getattr(d, "game_only", False)),
     )
 
     preset_name = d.preset
@@ -215,10 +216,27 @@ def _merge_args_from_instance(
         args.max_concurrent_positions = risk.max_concurrent_positions
 
     uni = instance.universe
+    d = uni.discover
+    # Runtime live gates must follow the instance even in static mode. Sports
+    # GAME tickers report settlement days out; YAML max_minutes_to_close (e.g.
+    # 10080) is what lets an in-play moneyline through. Skipping this on
+    # static left pinned games blocked by leftover env defaults (180m).
+    if not d.live_only:
+        args.no_live_only = True
+    else:
+        if d.max_minutes_to_close is not None:
+            config.LIVE_MAX_MINUTES_TO_CLOSE = float(d.max_minutes_to_close)
+            os.environ["KALSHI_LIVE_MAX_MINUTES_TO_CLOSE"] = str(
+                d.max_minutes_to_close
+            )
+        if d.activity_hours is not None:
+            mins = float(d.activity_hours) * 60.0
+            config.LIVE_MAX_MINUTES_SINCE_UPDATE = mins
+            os.environ["KALSHI_LIVE_MAX_MINUTES_SINCE_UPDATE"] = str(mins)
+
     if uni.mode in ("discover", "hybrid"):
         if not args.discover:
             args.discover = True
-        d = uni.discover
         _set_if_none(args, "discover_category", d.category)
         _set_if_none(args, "discover_top", d.top_n)
         _set_if_none(args, "discover_min_volume", d.min_volume_24h or None)
@@ -240,20 +258,6 @@ def _merge_args_from_instance(
             args.discover_full_scan = True
         if not d.tradeable_only:
             args.discover_no_tradeable_filter = True
-        if not d.live_only:
-            args.no_live_only = True
-        else:
-            # Keep runtime entry gates aligned with instance discovery windows.
-            # Kalshi Sports close_time is often settlement (days), not the event.
-            if d.max_minutes_to_close is not None:
-                config.LIVE_MAX_MINUTES_TO_CLOSE = float(d.max_minutes_to_close)
-                os.environ["KALSHI_LIVE_MAX_MINUTES_TO_CLOSE"] = str(
-                    d.max_minutes_to_close
-                )
-            if d.activity_hours is not None:
-                mins = float(d.activity_hours) * 60.0
-                config.LIVE_MAX_MINUTES_SINCE_UPDATE = mins
-                os.environ["KALSHI_LIVE_MAX_MINUTES_SINCE_UPDATE"] = str(mins)
 
     if uni.mode in ("static", "hybrid") and uni.static_tickers and not args.tickers:
         args.tickers = ",".join(uni.static_tickers)

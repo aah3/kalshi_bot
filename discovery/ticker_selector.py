@@ -59,6 +59,7 @@ class TickerCriteria:
     competition: str | None = None
     scope: str | None = None
     series_ticker: str | None = None
+    game_only: bool = False
 
 
 def market_filter_rejection(
@@ -66,6 +67,11 @@ def market_filter_rejection(
     criteria: TickerCriteria,
 ) -> str | None:
     """Return the first filter rule that rejects ``market``, or None if it passes."""
+    if criteria.game_only:
+        from discovery.game_close import is_game_ticker
+
+        if not is_game_ticker(market.ticker):
+            return "not_game"
     if criteria.tradeable_only and not market.is_tradeable():
         return "not_tradeable"
     if market.volume_24h < criteria.min_volume_24h:

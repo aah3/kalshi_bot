@@ -81,9 +81,15 @@ def is_market_live(
         return False, f"volume_24h={market.volume_24h} < {rules.min_volume_24h}"
 
     if check_update_recency and rules.max_minutes_since_update is not None:
-        if market.minutes_since_update is None:
-            return False, "no updated_at from API"
-        if market.minutes_since_update > rules.max_minutes_since_update:
+        from discovery.game_close import game_day_volume_overrides_stale_update
+
+        update_stale = (
+            market.minutes_since_update is None
+            or market.minutes_since_update > rules.max_minutes_since_update
+        )
+        if update_stale and not game_day_volume_overrides_stale_update(market):
+            if market.minutes_since_update is None:
+                return False, "no updated_at from API"
             return False, (
                 f"last API update {market.minutes_since_update:.0f}m ago "
                 f"(max {rules.max_minutes_since_update:.0f}m)"

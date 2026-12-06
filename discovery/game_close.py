@@ -79,6 +79,20 @@ def is_within_game_window(ticker: str, now: datetime | None = None) -> bool:
     return start <= now <= end
 
 
+def game_day_volume_overrides_stale_update(market: MarketSummary) -> bool:
+    """
+    True when a game-day moneyline should stay eligible despite a stale API
+    ``updated_time``.
+
+    Kalshi often leaves ``updated_time`` days old on GAME contracts while
+    ``volume_24h`` shows they are trading. The activity filter then drops the
+    live underdog and the sleeve buys a prop instead.
+    """
+    if market.volume_24h <= 0 or not is_game_ticker(market.ticker):
+        return False
+    return is_within_game_window(market.ticker)
+
+
 def effective_minutes_to_close(market: MarketSummary) -> float | None:
     """
     Return minutes-to-close for risk gates, adjusted for in-play game markets.

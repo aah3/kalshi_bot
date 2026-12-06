@@ -1887,9 +1887,12 @@ def _log_discovery_empty(
     logger.error(msg, **log_kwargs)
 
 
-async def _resolve_tickers(args: argparse.Namespace) -> list[str]:
+async def _resolve_tickers(args: argparse.Namespace, instance=None) -> list[str]:
     """
     Explicit --tickers wins; else --discover / KALSHI_DISCOVER; else env list.
+
+    An instance's discover block is the initial scan too. Args-only criteria
+    drop fields such as game_only, so the first watchlist was still props.
     """
     if args.tickers:
         return [t.strip() for t in args.tickers.split(",") if t.strip()]
@@ -1897,7 +1900,16 @@ async def _resolve_tickers(args: argparse.Namespace) -> list[str]:
     if not (args.discover or criteria_from_env()):
         return _load_tickers()
 
-    criteria = _discover_criteria_from_args(args)
+    criteria = None
+    if (
+        instance is not None
+        and getattr(instance.universe, "mode", None) in ("discover", "hybrid")
+    ):
+        from orchestration.instance_adapter import criteria_from_instance
+
+        criteria = criteria_from_instance(instance)
+    if criteria is None:
+        criteria = _discover_criteria_from_args(args)
     if criteria is None:
         logger.error(
             "Discovery could not build criteria — use --discover "
@@ -2015,7 +2027,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
         getattr(args, "auto_take_profit", False) or config.AUTO_TAKE_PROFIT_ON_ALERT
     )
 
-    tickers = await _resolve_tickers(args)
+    tickers = await _resolve_tickers(args, instance)
     if not tickers:
         logger.error(
             "No tickers configured — set KALSHI_TICKERS, pass --tickers, "

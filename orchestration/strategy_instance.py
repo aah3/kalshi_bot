@@ -96,6 +96,7 @@ class DiscoverConfig:
     competition: str | None = None
     scope: str | None = None
     series_ticker: str | None = None
+    game_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -398,6 +399,7 @@ def _parse_discover(data: dict[str, Any]) -> DiscoverConfig:
         competition=_opt_str(data.get("competition")),
         scope=_opt_str(data.get("scope")),
         series_ticker=_opt_str(data.get("series_ticker")),
+        game_only=bool(data.get("game_only", False)),
     )
 
 

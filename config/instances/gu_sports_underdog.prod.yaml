@@ -9,6 +9,7 @@ enabled: true
 strategy: green_up
 
 universe:
+  # Discover live Sports underdogs. Do not pin a finished game.
   mode: discover
   refresh_seconds: 900
   max_watchlist: 3
@@ -30,10 +31,16 @@ universe:
     max_minutes_to_close: 10080
     live_only: true
     rank_by: screener
+    # GAME moneylines only. TD/spread props outrank dogs on screener score and
+    # a 35c hedge does not print on them during a short session.
+    game_only: true
 
 strategy_params:
   entry_max: 30
-  hedge_trigger: 44
+  # Absolute YES bid that fires the stake_back hedge (buy NO). Not a sell-YES TP.
+  # 44c never fired on the 10c Doyle leftover; 35c is still a real rally from
+  # a ~19c underdog ML without waiting for the dog to become favorite.
+  hedge_trigger: 35
   hedge_mode: stake_back
   stop_loss: 10
   # Cross-spread IOC for first live fills; switch to limit_offset after a signed cycle

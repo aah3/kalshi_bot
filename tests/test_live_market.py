@@ -55,9 +55,50 @@ def _market(**kw) -> object:
     return MarketClient._parse_market(raw)
 
 
+def _game_ticker(day_offset: int = 0) -> str:
+    """GAME ticker whose embedded date is ``day_offset`` days from today (UTC)."""
+    months = (
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+        "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+    )
+    day = datetime.now(timezone.utc) + timedelta(days=day_offset)
+    tag = f"{day.year % 100:02d}{months[day.month - 1]}{day.day:02d}"
+    return f"KXNFLGAME-{tag}CHIGB-CHI"
+
+
 def test_rejects_stale_update():
     m = _market(updated_min_ago=300)
     rules = LiveMarketRules(max_minutes_since_update=120.0)
+    ok, reason = is_market_live(m, rules)
+    assert not ok
+    assert "update" in reason.lower()
+
+
+def test_game_day_moneyline_ignores_stale_updated_time():
+    """In-play GAME contracts stay eligible when updated_time lags volume."""
+    m = _market(
+        ticker=_game_ticker(0),
+        updated_min_ago=5000,
+        closes_in_min=3000,
+    )
+    rules = LiveMarketRules(
+        max_minutes_since_update=120.0,
+        max_minutes_to_close=10080.0,
+    )
+    ok, reason = is_market_live(m, rules)
+    assert ok, reason
+
+
+def test_future_game_still_requires_fresh_update():
+    m = _market(
+        ticker=_game_ticker(7),
+        updated_min_ago=5000,
+        closes_in_min=3000,
+    )
+    rules = LiveMarketRules(
+        max_minutes_since_update=120.0,
+        max_minutes_to_close=10080.0,
+    )
     ok, reason = is_market_live(m, rules)
     assert not ok
     assert "update" in reason.lower()
