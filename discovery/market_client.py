@@ -74,6 +74,9 @@ class MarketSummary:
     close_time:      datetime | None
     updated_at:      datetime | None   # last metadata/trade update (API: updated_time)
     result:          str | None   # "yes" / "no" / None if unresolved
+    # Scheduled start (tip-off / kickoff). Independent of close_time — Kalshi
+    # close_time is settlement, often days after the live match.
+    occurrence_datetime: datetime | None = None
 
     # Derived screening fields (computed on construction)
     spread:          int          = field(init=False)   # yes_ask - yes_bid
@@ -158,6 +161,9 @@ class MarketSummary:
             # ── Lifecycle ─────────────────────────────────────────────────────
             "status":              self.status,
             "close_time":          self.close_time.isoformat() if self.close_time else None,
+            "occurrence_datetime": (
+                self.occurrence_datetime.isoformat() if self.occurrence_datetime else None
+            ),
             "minutes_to_close":    round(self.minutes_to_close, 1) if self.minutes_to_close else None,
             "updated_at":          self.updated_at.isoformat() if self.updated_at else None,
             "minutes_since_update": round(self.minutes_since_update, 1) if self.minutes_since_update is not None else None,
@@ -988,4 +994,7 @@ class MarketClient:
             ),
             updated_at=_dt(raw.get("updated_time")),
             result=raw.get("result"),
+            # Keep occurrence on its own field. Do not treat it as remaining
+            # game time via close_time / expected_expiration_time.
+            occurrence_datetime=_dt(raw.get("occurrence_datetime")),
         )
