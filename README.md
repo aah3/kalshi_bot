@@ -312,6 +312,8 @@ Relative triggers are capped at **95¢** (`KALSHI_GREEN_UP_HEDGE_TRIGGER_CAP`, d
 
 **Game markets & stop-loss:** Sports `*GAME-*` tickers often report a far-future API `close_time` (settlement) while the match is live. `check_stop_loss_allowed` skips the close-window gate for those tickers so a stop sell can fire in-play instead of waiting until the last 5 minutes before settlement. `discovery/game_close.py` still adjusts registry `minutes_to_close` for screening when the book looks in-play.
 
+**GAME entry remaining time:** Kalshi has no live game clock. `entry` / `leg_1` skip a `*GAME-*` market when estimated remaining `(occurrence_datetime + league duration) − now` is under 30 minutes (NBA/NHL 150m, NFL 210m, default 180m). Missing `occurrence_datetime` fails open. Do not read remaining from `close_time`, `minutes_to_close`, `expected_expiration_time`, or `effective_minutes_to_close`. After a GAME stop-loss fill, green_up does not start a new cycle on that ticker.
+
 **One-sided books:** Hedge and stop paths use [one-sided order book normalization](#one-sided-order-books). Green-up also caps relative hedge triggers at **95¢** (above) so complement NO legs stay executable.
 
 **Hedge execution styles** (`--gu-hedge-style`):

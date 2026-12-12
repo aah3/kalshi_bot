@@ -7,12 +7,14 @@ from discovery.game_close import (
     apply_effective_close,
     effective_minutes_to_close,
     estimated_game_end,
+    estimated_game_remaining_minutes,
     game_day_volume_overrides_stale_update,
     is_game_ticker,
     is_within_game_window,
+    league_duration_minutes,
     parse_game_day_start,
 )
-from discovery.market_client import MarketSummary
+from discovery.market_client import MarketClient, MarketSummary
 
 
 def _game_market(
@@ -47,6 +49,7 @@ def _game_market(
         close_time=close_time,
         updated_at=updated_at,
         result=None,
+        occurrence_datetime=None,
     )
     return m
 
@@ -131,6 +134,101 @@ def test_game_day_volume_overrides_stale_update():
     assert not game_day_volume_overrides_stale_update(
         _game_market(ticker=f"KXNFLGAME-{tag}CHIGB-CHI", volume_24h=0)
     )
+
+
+def test_league_duration_minutes():
+    assert league_duration_minutes("KXNBAGAME-26DEC06MILUTA-MIL") == 150.0
+    assert league_duration_minutes("KXNHLGAME-26DEC06BOSNYR-BOS") == 150.0
+    assert league_duration_minutes("KXNFLGAME-26DEC06LACTB-LAC") == 210.0
+    assert league_duration_minutes("KXWCGAME-26DEC06QATSUI-QAT") == 180.0
+
+
+def test_nfl_remaining_uses_210_minute_duration():
+    now = datetime.now(timezone.utc)
+    m = _game_market(
+        ticker="KXNFLGAME-26DEC06LACTB-LAC",
+        api_minutes_to_close=10_000.0,
+    )
+    # 210m duration; kickoff 200m ago → ~10m remaining.
+    m.occurrence_datetime = now - timedelta(minutes=200)
+    remaining = estimated_game_remaining_minutes(m, now=now)
+    assert remaining is not None
+    assert 9.0 <= remaining <= 11.0
+
+
+def test_estimated_remaining_uses_occurrence_not_close_time():
+    now = datetime.now(timezone.utc)
+    m = _game_market(api_minutes_to_close=10_000.0)
+    m.occurrence_datetime = now - timedelta(minutes=130)
+    remaining = estimated_game_remaining_minutes(m, now=now)
+    assert remaining is not None
+    assert 19.0 <= remaining <= 21.0
+    # Settlement close_time is days out; remaining must not follow it.
+    assert m.minutes_to_close is not None
+    assert m.minutes_to_close > 1000
+
+
+def test_estimated_remaining_fail_open_without_occurrence():
+    m = _game_market()
+    assert m.occurrence_datetime is None
+    assert estimated_game_remaining_minutes(m) is None
+
+
+def test_estimated_remaining_none_for_non_game():
+    now = datetime.now(timezone.utc)
+    m = _game_market(ticker="KXGOVCA-26-SHIL", api_minutes_to_close=60.0)
+    m.occurrence_datetime = now - timedelta(hours=10)
+    assert estimated_game_remaining_minutes(m, now=now) is None
+
+
+def test_estimated_remaining_ignores_effective_minutes_to_close():
+    now = datetime.now(timezone.utc)
+    m = _game_market(api_minutes_to_close=10_000.0)
+    m.occurrence_datetime = now - timedelta(minutes=60)
+    apply_effective_close(m)
+    remaining = estimated_game_remaining_minutes(m, now=now)
+    assert remaining is not None
+    assert remaining > 80
+    assert m.occurrence_datetime == now - timedelta(minutes=60)
+
+
+def test_parse_stores_occurrence_separate_from_close_time():
+    raw = {
+        "ticker": "KXNBAGAME-26DEC13NYKBOS-NYK",
+        "event_ticker": "KXNBAGAME-26DEC13NYKBOS",
+        "title": "NYK vs BOS",
+        "_category_override": "Sports",
+        "series_ticker": "KXNBAGAME",
+        "yes_bid": 40,
+        "yes_ask": 42,
+        "volume_24h": 1000,
+        "volume": 1000,
+        "open_interest": 100,
+        "liquidity": 1000,
+        "status": "active",
+        "close_time": "2026-12-18T00:00:00Z",
+        "expected_expiration_time": "2026-12-13T01:00:00Z",
+        "occurrence_datetime": "2026-12-13T01:00:00Z",
+        "updated_time": "2026-12-12T12:00:00Z",
+    }
+    m = MarketClient._parse_market(raw)
+    assert m.occurrence_datetime == datetime(2026, 12, 13, 1, 0, tzinfo=timezone.utc)
+    assert m.close_time == datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc)
+    assert m.occurrence_datetime != m.close_time
+
+
+def test_parse_occurrence_none_when_absent():
+    raw = {
+        "ticker": "KXNBAGAME-26DEC13NYKBOS-NYK",
+        "event_ticker": "E",
+        "title": "NYK vs BOS",
+        "status": "open",
+        "close_time": "2026-12-18T00:00:00Z",
+        "expected_expiration_time": "2026-12-13T01:00:00Z",
+    }
+    m = MarketClient._parse_market(raw)
+    assert m.occurrence_datetime is None
+    assert m.close_time == datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc)
 
 
 def test_game_only_filter_rejects_props():

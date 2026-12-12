@@ -214,6 +214,58 @@ def test_unlimited_cycles_resets_after_hedged():
     assert strat.get_position("T4").state == PositionState.WATCHING
 
 
+_T0015_GAME = "KXNBAGAME-26DEC06MILUTA-MIL"
+
+
+def test_game_stopped_does_not_begin_new_cycle():
+    """T-0015→T-0016…T-0020: after a GAME stop, do not re-enter that ticker."""
+    strat = GreenUpStrategy(
+        entry_max_price=99,
+        hedge_trigger_price=68,
+        entry_price_mode=EntryPriceMode.MARKET,
+        max_cycles_per_ticker=0,
+    )
+    strat.add_watch_ticker(_T0015_GAME)
+    pos = strat.get_position(_T0015_GAME)
+    pos.state = PositionState.STOPPED
+    pos.cycles_completed = 1
+    assert strat.evaluate(_tick(2, 3, _T0015_GAME)) is None
+    assert strat.get_position(_T0015_GAME).state == PositionState.CLOSED
+    assert strat.evaluate(_tick(2, 3, _T0015_GAME)) is None
+
+
+def test_game_hedged_still_begins_new_cycle():
+    strat = GreenUpStrategy(
+        entry_max_price=25,
+        hedge_trigger_price=68,
+        entry_price_mode=EntryPriceMode.MARKET,
+        max_cycles_per_ticker=0,
+    )
+    strat.add_watch_ticker(_T0015_GAME)
+    pos = strat.get_position(_T0015_GAME)
+    pos.state = PositionState.HEDGED
+    pos.cycles_completed = 1
+    sig = strat.evaluate(_tick(8, 10, _T0015_GAME))
+    assert sig is not None
+    assert strat.get_position(_T0015_GAME).state == PositionState.WATCHING
+
+
+def test_non_game_stopped_still_begins_new_cycle():
+    strat = GreenUpStrategy(
+        entry_max_price=25,
+        hedge_trigger_price=68,
+        entry_price_mode=EntryPriceMode.MARKET,
+        max_cycles_per_ticker=0,
+    )
+    strat.add_watch_ticker("T-STOP")
+    pos = strat.get_position("T-STOP")
+    pos.state = PositionState.STOPPED
+    pos.cycles_completed = 1
+    sig = strat.evaluate(_tick(8, 10, "T-STOP"))
+    assert sig is not None
+    assert strat.get_position("T-STOP").state == PositionState.WATCHING
+
+
 def test_stop_loss_trigger_price_from_cents():
     assert stop_loss_trigger_price(26, 12) == 14
     assert stop_loss_trigger_price(25, 10) == 15

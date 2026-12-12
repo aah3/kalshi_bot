@@ -96,6 +96,7 @@ from enum import Enum
 from typing import Any
 
 import config
+from discovery.game_close import is_game_ticker
 from logging_.structured_logger import logger
 from strategy.base_strategy import BaseStrategy, Side, Signal
 from strategy.execution_price import (
@@ -656,7 +657,21 @@ class GreenUpStrategy(BaseStrategy):
         """
         After HEDGED/STOPPED, allow another entry on this ticker if under the cycle cap.
         Resets position fields but keeps cycles_completed.
+
+        GAME stop latch: after STOPPED on a ``*GAME-*`` ticker, never start
+        another cycle on that market (T-0015→T-0016…T-0020 1–2c re-entry).
+        HEDGED GAME cycles are unchanged. Non-GAME STOPPED still recycles.
         """
+        if pos.state == PositionState.STOPPED and is_game_ticker(pos.ticker):
+            pos.state = PositionState.CLOSED
+            logger.info(
+                "GreenUp: GAME stop latch — no further entries",
+                ticker=pos.ticker,
+                cycles_completed=pos.cycles_completed,
+                strategy=self.name,
+            )
+            return False
+
         if (
             self._max_cycles_per_ticker > 0
             and pos.cycles_completed >= self._max_cycles_per_ticker

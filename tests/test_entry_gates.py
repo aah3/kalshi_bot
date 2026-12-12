@@ -26,6 +26,7 @@ def _market(
     ticker: str = "TEST-TICKER",
     series_ticker: str = "SER",
     minutes_since_update: float = 1.0,
+    occurrence_datetime=None,
 ) -> MarketSummary:
     now = datetime.now(timezone.utc)
     close = now + timedelta(minutes=mins_to_close)
@@ -48,6 +49,7 @@ def _market(
         close_time=close,
         updated_at=now - timedelta(minutes=minutes_since_update),
         result=None,
+        occurrence_datetime=occurrence_datetime,
     )
 
 
@@ -144,5 +146,121 @@ def test_stop_loss_allowed_for_non_game_inside_close_window():
 
 def test_stop_loss_fail_open_when_market_missing():
     ok, reason = entry_gates.check_stop_loss_allowed(None, 5.0)
+    assert ok
+    assert reason == ""
+
+
+# Option B: GAME remaining from occurrence_datetime + league duration, not
+# Kalshi settlement close_time. Skip entry/leg_1 when remaining < 30m.
+_T0015_GAME = "KXNBAGAME-26DEC06MILUTA-MIL"
+
+
+def test_blocks_game_entry_when_scheduled_remaining_under_30(gates):
+    now = datetime.now(timezone.utc)
+    # NBA duration 150m; occurrence 130m ago → ~20m remaining.
+    m = _market(
+        _SETTLEMENT_CLOSE_MINUTES,
+        ticker=_T0015_GAME,
+        series_ticker="KXNBAGAME",
+        occurrence_datetime=now - timedelta(minutes=130),
+    )
+    ok, reason = entry_gates.check_entry_allowed(
+        phase="entry",
+        ticker=_T0015_GAME,
+        cash_balance_cents=10_000,
+        market=m,
+    )
+    assert not ok
+    assert "remaining" in reason.lower()
+    assert "30" in reason
+
+
+def test_blocks_game_leg_1_when_scheduled_remaining_under_30(gates):
+    now = datetime.now(timezone.utc)
+    m = _market(
+        _SETTLEMENT_CLOSE_MINUTES,
+        ticker=_T0015_GAME,
+        series_ticker="KXNBAGAME",
+        occurrence_datetime=now - timedelta(minutes=130),
+    )
+    ok, reason = entry_gates.check_entry_allowed(
+        phase="leg_1",
+        ticker=_T0015_GAME,
+        cash_balance_cents=10_000,
+        market=m,
+    )
+    assert not ok
+    assert "remaining" in reason.lower()
+
+
+def test_allows_game_entry_when_scheduled_remaining_over_30(gates):
+    now = datetime.now(timezone.utc)
+    # NBA duration 150m; occurrence 90m ago → ~60m remaining.
+    m = _market(
+        _SETTLEMENT_CLOSE_MINUTES,
+        ticker=_T0015_GAME,
+        series_ticker="KXNBAGAME",
+        occurrence_datetime=now - timedelta(minutes=90),
+    )
+    ok, reason = entry_gates.check_entry_allowed(
+        phase="entry",
+        ticker=_T0015_GAME,
+        cash_balance_cents=10_000,
+        market=m,
+    )
+    assert ok
+    assert reason == ""
+
+
+def test_game_remaining_gate_fail_open_when_occurrence_missing(gates):
+    m = _market(
+        _SETTLEMENT_CLOSE_MINUTES,
+        ticker=_T0015_GAME,
+        series_ticker="KXNBAGAME",
+        occurrence_datetime=None,
+    )
+    ok, reason = entry_gates.check_entry_allowed(
+        phase="entry",
+        ticker=_T0015_GAME,
+        cash_balance_cents=10_000,
+        market=m,
+    )
+    assert ok
+    assert reason == ""
+
+
+def test_game_remaining_gate_does_not_block_hedge_or_stop(gates):
+    now = datetime.now(timezone.utc)
+    m = _market(
+        _SETTLEMENT_CLOSE_MINUTES,
+        ticker=_T0015_GAME,
+        series_ticker="KXNBAGAME",
+        occurrence_datetime=now - timedelta(minutes=140),
+    )
+    for phase in ("hedge", "stop_loss"):
+        ok, reason = entry_gates.check_entry_allowed(
+            phase=phase,
+            ticker=_T0015_GAME,
+            cash_balance_cents=10_000,
+            market=m,
+        )
+        assert ok
+        assert reason == ""
+
+
+def test_non_game_ignores_occurrence_datetime(gates):
+    now = datetime.now(timezone.utc)
+    m = _market(
+        60.0,
+        ticker="KXGOVCA-26-SHIL",
+        series_ticker="KXGOVCA",
+        occurrence_datetime=now - timedelta(hours=10),
+    )
+    ok, reason = entry_gates.check_entry_allowed(
+        phase="entry",
+        ticker="KXGOVCA-26-SHIL",
+        cash_balance_cents=10_000,
+        market=m,
+    )
     assert ok
     assert reason == ""

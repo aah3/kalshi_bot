@@ -1,12 +1,17 @@
 """
 discovery/game_close.py
 
-Effective close-time estimates for in-play *game* markets.
+Effective close-time estimates for in-play *game* markets, plus a scheduled
+remaining-time estimate for GAME entries.
 
 Kalshi game tickers (e.g. KXNBAGAME-26JUN05NYKSAS-NYK) often carry a far-future
 ``close_time`` (settlement) while the sporting event itself ends hours earlier.
 Risk gates such as ``check_stop_loss_allowed`` use ``minutes_to_close`` from the
 market registry — without adjustment, stops are wrongly suppressed for hours.
+
+GAME *entry* remaining time is **not** ``close_time``, ``minutes_to_close``,
+``expected_expiration_time``, or ``effective_minutes_to_close``. It is
+``(occurrence_datetime + league duration) − now``.
 """
 
 from __future__ import annotations
@@ -40,10 +45,59 @@ _IN_PLAY_STOP_GATE_MINUTES = 5.0
 # Latest plausible game end: start of game day + this offset (covers late US games).
 _GAME_END_OFFSET = timedelta(hours=30)
 
+# GAME entry remaining-time gate (Option B). Scheduled window, not a scoreboard.
+# Skip entry/leg_1 when estimated remaining < this many minutes.
+GAME_MIN_REMAINING_MINUTES = 30.0
+_LEAGUE_DURATION_NBA_MINUTES = 150.0
+_LEAGUE_DURATION_NHL_MINUTES = 150.0
+_LEAGUE_DURATION_NFL_MINUTES = 210.0
+_LEAGUE_DURATION_DEFAULT_MINUTES = 180.0
+
 
 def is_game_ticker(ticker: str) -> bool:
     """True when ``ticker`` embeds a GAME event date (sports match markets)."""
     return bool(ticker and _GAME_DATE_RE.search(ticker.upper()))
+
+
+def league_duration_minutes(ticker: str) -> float:
+    """Nominal game length used for the scheduled remaining-time estimate."""
+    t = (ticker or "").upper()
+    if "NBAGAME" in t:
+        return _LEAGUE_DURATION_NBA_MINUTES
+    if "NHLGAME" in t:
+        return _LEAGUE_DURATION_NHL_MINUTES
+    if "NFLGAME" in t:
+        return _LEAGUE_DURATION_NFL_MINUTES
+    return _LEAGUE_DURATION_DEFAULT_MINUTES
+
+
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def estimated_game_remaining_minutes(
+    market: MarketSummary,
+    now: datetime | None = None,
+) -> float | None:
+    """
+    Estimated minutes left in a GAME from ``occurrence_datetime`` + league duration.
+
+    Returns None when the ticker is not a GAME moneyline or occurrence is
+    missing — callers fail-open. Does not read ``close_time``,
+    ``minutes_to_close``, ``expected_expiration_time``, or
+    ``effective_minutes_to_close``.
+    """
+    ticker = market.ticker or ""
+    if not is_game_ticker(ticker):
+        return None
+    occ = market.occurrence_datetime
+    if occ is None:
+        return None
+    now = _as_utc(now) if now is not None else datetime.now(timezone.utc)
+    end = _as_utc(occ) + timedelta(minutes=league_duration_minutes(ticker))
+    return (end - now).total_seconds() / 60.0
 
 
 def parse_game_day_start(ticker: str) -> datetime | None:
