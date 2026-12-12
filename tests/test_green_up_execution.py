@@ -1036,6 +1036,78 @@ def test_stopping_without_order_id_retries_stop():
     assert pos.state == PositionState.STOPPING
 
 
+def test_ioc_stop_does_not_stack_more_sells():
+    """Market/IOC flatten in flight must not reprice every tick (leftover NO)."""
+    strat = GreenUpStrategy(
+        stop_loss_cents=10,
+        exit_price_mode=EntryPriceMode.CROSS_SPREAD,
+    )
+    ticker = "KXNBAGAME-26DEC06MILUTA-MIL"
+    strat.add_watch_ticker(ticker)
+    pos = strat.get_position(ticker)
+    pos.state = PositionState.STOPPING
+    pos.entry_price_cents = 10
+    pos.entry_stake_cents = 10
+    pos.entry_contracts = 1
+    pos.stop_loss_trigger_price = stop_loss_trigger_price(10, 10)
+    strat.register_stop_order(ticker, "stop-ioc-1", 1, ioc=True)
+
+    assert strat.evaluate(_tick(1, 99, ticker)) is None
+    assert pos.stop_order_id == "stop-ioc-1"
+    assert pos.state == PositionState.STOPPING
+
+
+def test_zero_contract_stop_fill_does_not_flatten():
+    """T-0021: contracts=0 must not mark STOPPED while YES is still live."""
+    strat = GreenUpStrategy(stop_loss_cents=12)
+    strat.add_watch_ticker("T-ZERO")
+    pos = strat.get_position("T-ZERO")
+    pos.state = PositionState.STOPPING
+    pos.entry_price_cents = 16
+    pos.entry_stake_cents = 16
+    pos.entry_contracts = 1
+    pos.stop_order_id = "stop-zero"
+
+    strat.on_fill({
+        "ticker": "T-ZERO",
+        "side": "no",
+        "action": "buy",
+        "price": 94,
+        "yes_price": 6,
+        "size_cents": 0,
+        "contracts": 0,
+        "order_id": "stop-zero",
+    })
+    assert pos.state == PositionState.STOPPING
+    assert pos.stop_order_id == "stop-zero"
+
+
+def test_stop_fill_buy_no_uses_yes_complement_price():
+    """T-0021: buy-NO @ 94c is a YES stop at 6c, not a hedge."""
+    strat = GreenUpStrategy(stop_loss_cents=12)
+    strat.add_watch_ticker("T-TEC")
+    pos = strat.get_position("T-TEC")
+    pos.state = PositionState.STOPPING
+    pos.entry_price_cents = 16
+    pos.entry_stake_cents = 16
+    pos.entry_contracts = 1
+    pos.stop_order_id = "stop-tec"
+
+    strat.on_fill({
+        "ticker": "T-TEC",
+        "side": "no",
+        "action": "buy",
+        "price": 94,
+        "yes_price": 6,
+        "size_cents": 94,
+        "contracts": 1,
+        "order_id": "stop-tec",
+    })
+    assert pos.state == PositionState.STOPPED
+    assert pos.stop_order_id == ""
+    assert pos.stop_is_ioc is False
+
+
 def test_stop_escalates_to_market_on_floor_bid():
     strat = GreenUpStrategy(
         stop_loss_cents=10,

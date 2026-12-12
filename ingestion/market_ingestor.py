@@ -207,10 +207,17 @@ def normalize_fill_message(data: dict[str, Any]) -> dict[str, Any]:
 
     price_cents = yes_price_cents if side == "yes" else max(100 - yes_price_cents, 0)
 
+    count = int(data.get("count") or 0)
     if data.get("count_fp") is not None:
-        contracts = int(float(data["count_fp"]))
+        try:
+            fp_contracts = int(float(data["count_fp"]))
+        except (TypeError, ValueError):
+            fp_contracts = 0
+        # Prefer a positive count_fp, but do not let a 0.00 fp wipe a real count
+        # (T-0021 fill stream logged contracts: 0 while Kalshi still held YES).
+        contracts = fp_contracts if fp_contracts > 0 else count
     else:
-        contracts = int(data.get("count") or 0)
+        contracts = count
 
     size_cents = contracts * price_cents
 
@@ -218,6 +225,7 @@ def normalize_fill_message(data: dict[str, Any]) -> dict[str, Any]:
         "ticker":     ticker,
         "side":       side,
         "price":      price_cents,
+        "yes_price":  yes_price_cents,
         "contracts":  contracts,
         "size_cents": size_cents,
         "order_id":   data.get("order_id", ""),
@@ -225,6 +233,45 @@ def normalize_fill_message(data: dict[str, Any]) -> dict[str, Any]:
         "is_taker":   data.get("is_taker"),
         "action":     data.get("action"),
     }
+
+
+def yes_exit_cents_from_fill(fill: dict[str, Any]) -> int:
+    """
+    YES-book cents for a closing fill.
+
+    Kalshi sell-YES @ P ≡ buy-NO @ (100-P). The fill stream often reports the
+    complementary buy-NO (``side=no``, ``price`` in NO cents after this
+    normaliser). The YES exit is ``yes_price`` when present, otherwise
+    ``100 - price`` for a NO-side fill.
+    """
+    yes_price = fill.get("yes_price")
+    if yes_price is not None:
+        try:
+            yp = int(yes_price)
+        except (TypeError, ValueError):
+            yp = 0
+        if yp > 0:
+            return yp
+
+    price = int(fill.get("price") or 0)
+    side = (fill.get("side") or "yes").lower()
+    if side == "no" and 0 < price < 100:
+        return 100 - price
+    return price
+
+
+def as_yes_sell_flatten_fill(fill: dict[str, Any]) -> dict[str, Any]:
+    """Rewrite a complementary buy-NO stop fill as a YES sell at P cents."""
+    yes_px = yes_exit_cents_from_fill(fill)
+    contracts = int(fill.get("contracts") or 0)
+    out = dict(fill)
+    out["side"] = "yes"
+    out["action"] = "sell"
+    out["price"] = yes_px
+    out["yes_price"] = yes_px
+    if yes_px > 0 and contracts > 0:
+        out["size_cents"] = contracts * yes_px
+    return out
 
 
 class MarketIngestor:

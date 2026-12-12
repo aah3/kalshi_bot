@@ -35,7 +35,7 @@ import config
 from credentials.credential_manager import CredentialManager
 from execution.execution_manager import ExecutionManager
 from execution.rate_limiter import RateLimiter
-from ingestion.market_ingestor import MarketIngestor
+from ingestion.market_ingestor import MarketIngestor, as_yes_sell_flatten_fill
 from logging_.structured_logger import logger
 from metrics.blotter import Blotter
 from metrics.calculator import MetricsCalculator
@@ -491,8 +491,15 @@ async def on_tick(tick: dict[str, Any]) -> None:
         from strategy.mean_reversion_strategy import MeanReversionStrategy
 
         if isinstance(_strategy, GreenUpStrategy):
+            tif = str(meta.get("time_in_force") or "").lower()
             _strategy.register_stop_order(
-                ticker, order_id, signal_obj.limit_price
+                ticker,
+                order_id,
+                signal_obj.limit_price,
+                ioc=(
+                    meta.get("order_type") == "market"
+                    or tif in ("ioc", "immediate_or_cancel")
+                ),
             )
         elif isinstance(_strategy, (HighProbStrategy, MeanReversionStrategy)):
             _strategy.register_stop_order(ticker, order_id)
@@ -592,30 +599,9 @@ def _infer_pending_context(
         if pos is None:
             return None
         side = fill.get("side", "")
-        if pos.state == GUState.WATCHING and side == "yes":
-            return _build_pending_context(
-                ticker=ticker,
-                trade_type="entry",
-                meta={},
-                strategy=_strategy.name,
-                side="yes",
-            )
-        if pos.state == GUState.STOPPING:
-            return _build_pending_context(
-                ticker=ticker,
-                trade_type="stop_loss",
-                meta={},
-                strategy=_strategy.name,
-                side="yes",
-            )
-        if pos.state in (GUState.HEDGING, GUState.ENTERED) and side == "no":
-            return _build_pending_context(
-                ticker=ticker,
-                trade_type="hedge",
-                meta={},
-                strategy=_strategy.name,
-                side="no",
-            )
+        # Match working orders by id first. A delayed buy-NO stop fill that
+        # arrives after rollback to ENTERED must not be inferred as a hedge
+        # (that books leftover NO inventory — T-0015 / T-0021).
         if pos.stop_order_id and order_id == pos.stop_order_id:
             return _build_pending_context(
                 ticker=ticker,
@@ -639,6 +625,30 @@ def _infer_pending_context(
                 meta={},
                 strategy=_strategy.name,
                 side="yes",
+            )
+        if pos.state == GUState.WATCHING and side == "yes":
+            return _build_pending_context(
+                ticker=ticker,
+                trade_type="entry",
+                meta={},
+                strategy=_strategy.name,
+                side="yes",
+            )
+        if pos.state == GUState.STOPPING:
+            return _build_pending_context(
+                ticker=ticker,
+                trade_type="stop_loss",
+                meta={},
+                strategy=_strategy.name,
+                side="yes",
+            )
+        if pos.state in (GUState.HEDGING, GUState.ENTERED) and side == "no":
+            return _build_pending_context(
+                ticker=ticker,
+                trade_type="hedge",
+                meta={},
+                strategy=_strategy.name,
+                side="no",
             )
 
     from strategy.high_prob_strategy import HighProbStrategy, PositionState as HPState
@@ -684,6 +694,51 @@ def _infer_pending_context(
     return None
 
 
+def _fill_is_yes_stop_or_exit(
+    fill: dict[str, Any],
+    pending: dict[str, Any] | None,
+    order_id: str,
+) -> bool:
+    """True when this fill is a protective YES flatten (stop or take-profit)."""
+    if pending and pending.get("trade_type") in ("exit", "stop_loss"):
+        return True
+    if not _strategy:
+        return False
+
+    ticker = fill.get("ticker", "")
+    from strategy.green_up_strategy import GreenUpStrategy, PositionState as GUState
+    from strategy.high_prob_strategy import HighProbStrategy, PositionState as HPState
+    from strategy.mean_reversion_strategy import (
+        MeanReversionStrategy,
+        PositionState as MRState,
+    )
+
+    if isinstance(_strategy, GreenUpStrategy):
+        pos = _strategy.get_position(ticker)
+        if pos is None:
+            return False
+        if pos.stop_order_id and order_id == pos.stop_order_id:
+            return True
+        return pos.state == GUState.STOPPING
+
+    if isinstance(_strategy, (HighProbStrategy, MeanReversionStrategy)):
+        pos = _strategy.get_position(ticker)
+        if pos is None:
+            return False
+        exit_pending = (
+            HPState.EXIT_PENDING
+            if isinstance(_strategy, HighProbStrategy)
+            else MRState.EXIT_PENDING
+        )
+        if pos.state == exit_pending:
+            return True
+        if getattr(pos, "stop_order_id", "") and order_id == pos.stop_order_id:
+            return True
+        if getattr(pos, "tp_order_id", "") and order_id == pos.tp_order_id:
+            return True
+    return False
+
+
 def _resolve_pending_context(
     fill: dict[str, Any],
     order_id: str,
@@ -716,9 +771,10 @@ def _close_entry_leg_on_exit(
     phantom extra contract on the parent trade. Closing the entry leg at the
     fill price records the true realised P&L instead.
 
-    The venue reports a YES sell on the contra ("no") side, but ``close_leg``
-    derives P&L from the entry leg's own side/price, so the result is correct
-    regardless of how the closing fill's side is labelled.
+    Kalshi sell-YES @ P ≡ buy-NO @ (100-P). Callers must pass the YES-book
+    exit (``yes_exit_cents_from_fill`` / ``as_yes_sell_flatten_fill``), not
+    the complementary NO price — booking NO cents as a YES exit printed
+    T-0015 as +82¢ instead of a ~9¢ stop loss.
 
     Returns True when an entry leg was closed.
     """
@@ -780,6 +836,8 @@ def on_fill_received(fill: dict[str, Any]) -> None:
     order_id = fill.get("order_id", "")
     ticker   = fill.get("ticker", "")
     pending  = _resolve_pending_context(fill, order_id)
+    if _fill_is_yes_stop_or_exit(fill, pending, order_id):
+        fill = as_yes_sell_flatten_fill(fill)
     exit_entry_closed = False
 
     if _strategy:
@@ -805,10 +863,12 @@ def on_fill_received(fill: dict[str, Any]) -> None:
         if trade_id:
             if trade_type in ("exit", "stop_loss"):
                 # Closing fill — realise P&L against the open entry leg rather
-                # than booking a phantom new opposing position.
-                exit_entry_closed = _close_entry_leg_on_exit(
-                    trade_id, ticker, price, trade_type, order_id
-                )
+                # than booking a phantom new opposing position. Ignore 0-size
+                # fills (T-0021 stream logged contracts: 0 while YES was live).
+                if contracts > 0:
+                    exit_entry_closed = _close_entry_leg_on_exit(
+                        trade_id, ticker, price, trade_type, order_id
+                    )
             else:
                 leg_id = _blotter.record_fill(
                     parent_trade_id=trade_id,
