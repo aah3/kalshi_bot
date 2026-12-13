@@ -1,7 +1,10 @@
 """Green-up execution modes, pending-order guard, and screener discovery ranking."""
 
+import asyncio
 import os
 import sys
+import threading
+import time
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -1125,3 +1128,129 @@ def test_stop_escalates_to_market_on_floor_bid():
     assert sig is not None
     assert sig.meta.get("order_type") == "market"
     assert sig.meta.get("time_in_force") == "ioc"
+    assert pos.stop_is_ioc is True
+
+
+_T0024_GAME = "KXSLGREECEGAME-26DEC13PAOKPAN-PAOK"
+
+
+def _entered_game_stop(ticker: str = _T0024_GAME) -> tuple[GreenUpStrategy, GreenUpPosition]:
+    """ENTERED GAME underdog ready to flatten at the 1c floor (market IOC)."""
+    strat = GreenUpStrategy(
+        stop_loss_cents=10,
+        exit_price_mode=EntryPriceMode.CROSS_SPREAD,
+    )
+    strat.add_watch_ticker(ticker)
+    pos = strat.get_position(ticker)
+    pos.state = PositionState.ENTERED
+    pos.entry_price_cents = 10
+    pos.entry_stake_cents = 10
+    pos.entry_contracts = 1
+    pos.stop_loss_trigger_price = stop_loss_trigger_price(10, 10)
+    return strat, pos
+
+
+def test_ws_burst_stop_triggers_send_only_one_ioc():
+    """T-0024: 9 WS ticks before register_stop_order must not stack sell-YES IOC."""
+    strat, pos = _entered_game_stop()
+    floor = _tick(1, 99, _T0024_GAME)
+
+    signals = [strat.evaluate(floor) for _ in range(9)]
+    sent = [s for s in signals if s is not None]
+
+    assert len(sent) == 1
+    assert sent[0].meta.get("order_type") == "market"
+    assert sent[0].meta.get("time_in_force") == "ioc"
+    assert pos.state == PositionState.STOPPING
+    assert pos.stop_is_ioc is True
+    assert pos.stop_order_id == ""
+
+
+def test_async_on_tick_burst_sends_only_one_ioc():
+    """Mimic market_ingestor.create_task(on_tick): evaluate, then await submit."""
+    strat, pos = _entered_game_stop()
+    floor = _tick(1, 99, _T0024_GAME)
+    results: list = []
+
+    async def fake_on_tick() -> None:
+        sig = strat.evaluate(floor)
+        results.append(sig)
+        await asyncio.sleep(0)
+
+    async def burst() -> None:
+        await asyncio.gather(*[fake_on_tick() for _ in range(9)])
+
+    asyncio.run(burst())
+    sent = [s for s in results if s is not None]
+    assert len(sent) == 1
+    assert sent[0].meta.get("order_type") == "market"
+    assert pos.stop_is_ioc is True
+
+
+def test_concurrent_threads_stop_triggers_send_only_one_ioc():
+    """Concurrent evaluate() claims must serialize to a single IOC emit."""
+    strat, pos = _entered_game_stop()
+    floor = _tick(1, 99, _T0024_GAME)
+    results: list = []
+    barrier = threading.Barrier(9)
+
+    def fire() -> None:
+        barrier.wait()
+        results.append(strat.evaluate(floor))
+
+    threads = [threading.Thread(target=fire) for _ in range(9)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    sent = [s for s in results if s is not None]
+    assert len(sent) == 1
+    assert sent[0].meta.get("order_type") == "market"
+    assert pos.stop_is_ioc is True
+
+
+def test_escalated_gtc_reprice_burst_sends_only_one_ioc():
+    """GTC stop already on book + stale arm → one market IOC, not one per tick."""
+    ticker = _T0024_GAME
+    strat = GreenUpStrategy(
+        stop_loss_cents=10,
+        exit_price_mode=EntryPriceMode.CROSS_SPREAD,
+    )
+    strat.add_watch_ticker(ticker)
+    pos = strat.get_position(ticker)
+    pos.state = PositionState.STOPPING
+    pos.entry_price_cents = 10
+    pos.entry_stake_cents = 10
+    pos.entry_contracts = 1
+    pos.stop_loss_trigger_price = stop_loss_trigger_price(10, 10)
+    pos.stop_order_id = "gtc-stop-1"
+    pos.stop_limit_price = 3
+    pos.stop_is_ioc = False
+    pos.stop_armed_at = time.monotonic() - (cfg.STOP_LOSS_ESCALATE_SECONDS + 10)
+
+    signals = [strat.evaluate(_tick(3, 4, ticker)) for _ in range(9)]
+    sent = [s for s in signals if s is not None]
+
+    assert len(sent) == 1
+    assert sent[0].meta.get("order_type") == "market"
+    assert sent[0].meta.get("time_in_force") == "ioc"
+    assert pos.stop_is_ioc is True
+    assert pos.stop_order_id == "gtc-stop-1"
+
+
+def test_ioc_stop_retries_after_rollback():
+    """Failed submit still re-arms; latch must not brick the next stop."""
+    strat, pos = _entered_game_stop()
+    first = strat.evaluate(_tick(1, 99, _T0024_GAME))
+    assert first is not None
+    assert pos.stop_is_ioc is True
+
+    strat.rollback_stop(_T0024_GAME)
+    assert pos.state == PositionState.ENTERED
+    assert pos.stop_is_ioc is False
+
+    second = strat.evaluate(_tick(1, 99, _T0024_GAME))
+    assert second is not None
+    assert second.meta.get("order_type") == "market"
+    assert pos.stop_is_ioc is True

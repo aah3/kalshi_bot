@@ -199,6 +199,7 @@ def _restore_suppressed_stop(ticker: str, meta: dict) -> None:
                 pos.state = GUState.ENTERED
             pos.stop_limit_price = 0
             pos.stop_cancel_failures = 0
+            pos.stop_is_ioc = False
         return
 
     from strategy.high_prob_strategy import HighProbStrategy, PositionState as HPState

@@ -90,6 +90,7 @@ USAGE
     strat.on_fill(fill_dict)
 """
 
+import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -245,7 +246,9 @@ class GreenUpPosition:
     stop_order_id:     str  = ""
     stop_limit_price:  int  = 0
     stop_cancel_failures: int = 0   # consecutive cancel/replace failures on the stop
-    stop_is_ioc:       bool = False  # IOC/market flatten in flight — do not stack
+    # Set when an IOC/market flatten is *emitted*, not when the exchange ACKs it.
+    # Latch-at-register (PR #7) lost WS bursts: 9 sell-YES market IOC in ~20ms (T-0024).
+    stop_is_ioc:       bool = False
 
     # Hedge leg
     hedge_price_cents: int  = 0   # NO price paid (cents, 1-99)
@@ -444,6 +447,7 @@ class GreenUpStrategy(BaseStrategy):
         # ticker -> GreenUpPosition
         self._positions: dict[str, GreenUpPosition] = {}
         self._stop_gate_log_at: dict[str, float] = {}
+        self._stop_ioc_lock = threading.Lock()
 
     @property
     def uses_relative_hedge(self) -> bool:
@@ -505,6 +509,10 @@ class GreenUpStrategy(BaseStrategy):
 
         if pos and pos.state == PositionState.STOPPING:
             if not pos.stop_order_id:
+                if pos.stop_is_ioc:
+                    # IOC already emitted; submit/register has not finished.
+                    # Re-firing here stacked T-0024's 9 market IOC on a WS burst.
+                    return None
                 best_bid = work_tick.get("best_bid")
                 if (
                     best_bid is not None
@@ -800,6 +808,27 @@ class GreenUpStrategy(BaseStrategy):
         if escalate_after <= 0:
             return True
         return (time.monotonic() - pos.stop_armed_at) >= escalate_after
+
+    @staticmethod
+    def _exit_is_ioc(order_type: str, tif: str) -> bool:
+        t = str(tif or "").lower()
+        return order_type == "market" or t in ("ioc", "immediate_or_cancel")
+
+    def _try_latch_ioc_stop(self, pos: GreenUpPosition) -> bool:
+        """Claim the single in-flight IOC flatten. False if already claimed.
+
+        Must run at signal *emit* time. ``register_stop_order`` is too late:
+        ``on_tick`` awaits submit, and other WS tasks evaluate in that gap.
+
+        Resets ``stop_armed_at`` so the unfilled-IOC retry clock starts at emit,
+        not at the original GTC arm (which is already stale on escalate).
+        """
+        with self._stop_ioc_lock:
+            if pos.stop_is_ioc:
+                return False
+            pos.stop_is_ioc = True
+            pos.stop_armed_at = time.monotonic()
+            return True
 
     def _resolve_stop_exit_mode(
         self, pos: GreenUpPosition, best_bid: int | None
@@ -1322,15 +1351,17 @@ class GreenUpStrategy(BaseStrategy):
                 and pos.stop_armed_at > 0
                 and (time.monotonic() - pos.stop_armed_at) >= escalate_after
             ):
-                logger.warning(
-                    "GreenUp: IOC stop still unfilled — allowing one retry",
-                    ticker=pos.ticker,
-                    stop_order_id=pos.stop_order_id,
-                    strategy=self.name,
-                )
-                pos.stop_order_id = ""
-                pos.stop_is_ioc = False
-                pos.stop_limit_price = 0
+                with self._stop_ioc_lock:
+                    if pos.stop_is_ioc:
+                        logger.warning(
+                            "GreenUp: IOC stop still unfilled — allowing one retry",
+                            ticker=pos.ticker,
+                            stop_order_id=pos.stop_order_id,
+                            strategy=self.name,
+                        )
+                        pos.stop_order_id = ""
+                        pos.stop_is_ioc = False
+                        pos.stop_limit_price = 0
             return None
 
         best_bid = tick.get("best_bid")
@@ -1352,6 +1383,9 @@ class GreenUpStrategy(BaseStrategy):
             and pos.stop_limit_price == sell_price
             and order_type != "market"
         ):
+            return None
+
+        if self._exit_is_ioc(order_type, tif) and not self._try_latch_ioc_stop(pos):
             return None
 
         cancel_id = pos.stop_order_id or None
@@ -1376,6 +1410,9 @@ class GreenUpStrategy(BaseStrategy):
         Exits with a GTC limit sell at the bid (cross-spread price, resting order)
         so the stop remains on book until filled — not a fire-and-forget IOC.
         """
+        if pos.stop_is_ioc:
+            return None
+
         best_bid = tick.get("best_bid")
         if best_bid is None or best_bid > pos.stop_loss_trigger_price:
             if pos.stop_armed_at > 0:
@@ -1401,6 +1438,9 @@ class GreenUpStrategy(BaseStrategy):
             self._limit_offset,
         )
         if sell_price <= 0 or sell_price >= 100:
+            return None
+
+        if self._exit_is_ioc(order_type, tif) and not self._try_latch_ioc_stop(pos):
             return None
 
         cancel_id = pos.hedge_order_id or None
