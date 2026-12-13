@@ -39,10 +39,57 @@ def test_normalize_rest_sell_fill():
     assert fill["ticker"] == "KXNBAGAME-26MAY28OKCSAS-SAS"
     assert fill["side"] == "yes"
     assert fill["price"] == 73
+    assert fill["yes_price"] == 73
     assert fill["contracts"] == 1
     assert fill["action"] == "sell"
     assert fill["order_id"] == "OID-1"
     assert fill["trade_id"] == "TR-1"
+
+
+def test_normalize_sell_yes_reported_as_buy_no():
+    """Kalshi sell-YES @ 6c ≡ buy-NO @ 94c (T-0021 TEC stop)."""
+    from ingestion.market_ingestor import (
+        as_yes_sell_flatten_fill,
+        normalize_fill_message,
+        yes_exit_cents_from_fill,
+    )
+
+    raw = {
+        "trade_id": "TR-NO",
+        "order_id": "OID-STOP",
+        "ticker": "KXECULPGAME-26DEC12DSCTEC-TEC",
+        "side": "no",
+        "purchased_side": "no",
+        "action": "buy",
+        "count": 1,
+        "yes_price": 6,
+        "no_price": 94,
+    }
+    fill = normalize_fill_message(raw)
+    assert fill["side"] == "no"
+    assert fill["price"] == 94
+    assert fill["yes_price"] == 6
+    assert fill["contracts"] == 1
+    assert yes_exit_cents_from_fill(fill) == 6
+    flat = as_yes_sell_flatten_fill(fill)
+    assert flat["side"] == "yes"
+    assert flat["action"] == "sell"
+    assert flat["price"] == 6
+    assert flat["size_cents"] == 6
+
+
+def test_normalize_count_fp_zero_falls_back_to_count():
+    """T-0021: fill stream logged contracts=0 while count was 1."""
+    fill = normalize_fill_message({
+        "ticker": "KXECULPGAME-26DEC12DSCTEC-TEC",
+        "side": "no",
+        "action": "buy",
+        "count": 1,
+        "count_fp": "0.00",
+        "yes_price": 6,
+    })
+    assert fill["contracts"] == 1
+    assert fill["yes_price"] == 6
 
 
 def test_normalize_ws_fill_still_works():
@@ -287,14 +334,16 @@ def test_stop_fill_closes_entry_leg_with_realised_pnl():
         }
         main.on_fill_received({
             "trade_id": "S1", "order_id": "stop-1", "ticker": ticker,
-            "side": "no", "price": 43, "size_cents": 43, "contracts": 1,
+            "side": "no", "action": "buy", "price": 57, "yes_price": 43,
+            "size_cents": 57, "contracts": 1,
         })
 
         # Strategy finalised the stop; trade is no longer active.
         assert strat.get_position(ticker).state == PositionState.STOPPED
         assert ticker not in main._active_trades
 
-        # Still exactly ONE leg — the entry leg, now STOPPED with realised P&L.
+        # Still exactly ONE leg — the entry leg, now STOPPED with realised P&L
+        # at the YES book (43c), not the complementary 57c NO price.
         legs = blotter.query_legs(parent_trade_id=trade_id)
         assert len(legs) == 1
         entry_leg = legs[0]
@@ -310,6 +359,155 @@ def test_stop_fill_closes_entry_leg_with_realised_pnl():
         assert parent.status == "stopped"
         assert parent.net_pnl_cents == (43 - 61) * 1 - expected_fee
         assert parent.total_contracts == 1   # no phantom second contract
+    finally:
+        (
+            main._blotter, main._strategy, main._store, main._execution,
+            main._circuit_breaker, main._alert_manager,
+            main._active_trades, main._pending_orders,
+        ) = saved
+
+
+def test_stop_fill_buy_no_flattens_yes_at_complement_not_no_inventory():
+    """T-0015 / T-0021: sell-YES @ P fills as buy-NO @ (100-P).
+
+    Book the YES stop at P. Do not open a NO leg. Blotter P&L is the small
+    stop loss, not a fake win from booking 99c as a YES exit.
+    """
+    import config
+    import main
+    from metrics.blotter import Blotter
+    from strategy.green_up_strategy import GreenUpStrategy, PositionState
+
+    saved = (
+        main._blotter, main._strategy, main._store, main._execution,
+        main._circuit_breaker, main._alert_manager,
+        dict(main._active_trades), dict(main._pending_orders),
+    )
+    try:
+        # T-0015: buy 1 YES @ 10c, stop IOC fills as buy NO @ 99c (yes_price=1).
+        ticker = "KXNBAGAME-26DEC06MILUTA-MIL"
+        blotter = Blotter(":memory:")
+        strat   = GreenUpStrategy(stop_loss_cents=10)
+        strat.add_watch_ticker(ticker)
+
+        main._blotter         = blotter
+        main._strategy        = strat
+        main._store           = None
+        main._execution       = None
+        main._circuit_breaker = None
+        main._alert_manager   = None
+        main._active_trades   = {}
+        main._pending_orders  = {}
+        main._processed_fill_ids.clear()
+
+        strat.get_position(ticker).state = PositionState.WATCHING
+        main._pending_orders["entry-15"] = {
+            "ticker": ticker, "trade_type": "entry", "meta": {},
+            "strategy": "green_up_full_green_market", "category": "Sports",
+            "side": "yes",
+        }
+        main.on_fill_received({
+            "trade_id": "E15", "order_id": "entry-15", "ticker": ticker,
+            "side": "yes", "action": "buy", "price": 10, "yes_price": 10,
+            "size_cents": 10, "contracts": 1,
+        })
+        trade_id = main._active_trades[ticker]
+
+        pos = strat.get_position(ticker)
+        pos.state = PositionState.STOPPING
+        pos.stop_order_id = "stop-15"
+        main._pending_orders["stop-15"] = {
+            "ticker": ticker, "trade_type": "stop_loss", "meta": {},
+            "strategy": "green_up_full_green_market", "category": "Sports",
+            "side": "yes",
+        }
+        main.on_fill_received({
+            "trade_id": "S15", "order_id": "stop-15", "ticker": ticker,
+            "side": "no", "action": "buy", "price": 99, "yes_price": 1,
+            "size_cents": 99, "contracts": 1,
+        })
+
+        assert strat.get_position(ticker).state == PositionState.STOPPED
+        assert ticker not in main._active_trades
+
+        legs = blotter.query_legs(parent_trade_id=trade_id)
+        assert len(legs) == 1
+        assert legs[0].side == "yes"
+        assert legs[0].status == "stopped"
+        assert legs[0].exit_price == 1
+        expected_fee = int(config.FEE_PER_CONTRACT_CENTS * 1)
+        assert legs[0].realised_pnl_cents == (1 - 10) * 1 - expected_fee
+        parent = [p for p in blotter.query_trades(status="stopped")
+                  if p.trade_id == trade_id][0]
+        assert parent.total_contracts == 1
+        assert parent.net_pnl_cents == (1 - 10) * 1 - expected_fee
+    finally:
+        (
+            main._blotter, main._strategy, main._store, main._execution,
+            main._circuit_breaker, main._alert_manager,
+            main._active_trades, main._pending_orders,
+        ) = saved
+
+
+def test_delayed_stop_buy_no_fill_is_not_hedge_inventory():
+    """A buy-NO stop fill after rollback to ENTERED must still flatten YES."""
+    import config
+    import main
+    from metrics.blotter import Blotter
+    from strategy.green_up_strategy import GreenUpStrategy, PositionState
+
+    saved = (
+        main._blotter, main._strategy, main._store, main._execution,
+        main._circuit_breaker, main._alert_manager,
+        dict(main._active_trades), dict(main._pending_orders),
+    )
+    try:
+        ticker = "KXECULPGAME-26DEC12DSCTEC-TEC"
+        blotter = Blotter(":memory:")
+        strat   = GreenUpStrategy(stop_loss_cents=10)
+        strat.add_watch_ticker(ticker)
+
+        main._blotter         = blotter
+        main._strategy        = strat
+        main._store           = None
+        main._execution       = None
+        main._circuit_breaker = None
+        main._alert_manager   = None
+        main._active_trades   = {}
+        main._pending_orders  = {}
+        main._processed_fill_ids.clear()
+
+        strat.get_position(ticker).state = PositionState.WATCHING
+        main._pending_orders["entry-21"] = {
+            "ticker": ticker, "trade_type": "entry", "meta": {},
+            "strategy": "green_up_full_green_market", "category": "Sports",
+            "side": "yes",
+        }
+        main.on_fill_received({
+            "trade_id": "E21", "order_id": "entry-21", "ticker": ticker,
+            "side": "yes", "action": "buy", "price": 16, "yes_price": 16,
+            "size_cents": 16, "contracts": 1,
+        })
+        trade_id = main._active_trades[ticker]
+
+        # Rollback left the position ENTERED; stop order id is still known.
+        pos = strat.get_position(ticker)
+        pos.state = PositionState.ENTERED
+        pos.stop_order_id = "stop-21"
+        main.on_fill_received({
+            "trade_id": "S21", "order_id": "stop-21", "ticker": ticker,
+            "side": "no", "action": "buy", "price": 94, "yes_price": 6,
+            "size_cents": 94, "contracts": 1,
+        })
+
+        assert strat.get_position(ticker).state == PositionState.STOPPED
+        legs = blotter.query_legs(parent_trade_id=trade_id)
+        assert len(legs) == 1
+        assert legs[0].side == "yes"
+        assert legs[0].status == "stopped"
+        assert legs[0].exit_price == 6
+        expected_fee = int(config.FEE_PER_CONTRACT_CENTS * 1)
+        assert legs[0].realised_pnl_cents == (6 - 16) * 1 - expected_fee
     finally:
         (
             main._blotter, main._strategy, main._store, main._execution,
@@ -448,7 +646,8 @@ def test_high_prob_exit_fill_closes_entry_leg_with_realised_pnl():
         }
         main.on_fill_received({
             "trade_id": "X1", "order_id": "exit-1", "ticker": ticker,
-            "side": "no", "price": 93, "size_cents": 93, "contracts": 1,
+            "side": "no", "price": 7, "yes_price": 93, "size_cents": 7,
+            "contracts": 1,
         })
 
         assert strat.get_position(ticker).state == PositionState.CLOSED
