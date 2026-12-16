@@ -386,7 +386,10 @@ class GreenUpStrategy(BaseStrategy):
 
     Entry:  YES when spread and optional entry_max pass; hedge at entry + offset
             or absolute hedge_trigger_price
-    Stop:   YES bid  <= stop_loss_trigger   (market moving against us)
+    Stop:   YES bid  <= stop_loss_trigger   (market moving against us).
+            A blank bid with ask still at/below the trigger (dying book, e.g.
+            PIT T-0034) also fires a latched market IOC; a blank book on both
+            sides is left to settlement.
     """
 
     def __init__(
@@ -479,7 +482,7 @@ class GreenUpStrategy(BaseStrategy):
         ticker   = tick.get("ticker", "")
         best_bid = tick.get("best_bid")
         best_ask = tick.get("best_ask")
-        if not ticker or best_bid is None:
+        if not ticker:
             return None
 
         pos = self._positions.get(ticker)
@@ -488,12 +491,23 @@ class GreenUpStrategy(BaseStrategy):
             or pos.state in (PositionState.SCANNING, PositionState.WATCHING)
             or pos.state in (PositionState.HEDGED, PositionState.STOPPED)
         )
-        if entry_path and best_ask is None:
-            return None
-
-        work_tick = tick if entry_path else normalize_tick_sides(tick)
-        if work_tick is None:
-            return None
+        if entry_path:
+            # New entries still need a two-sided book.
+            if best_bid is None or best_ask is None:
+                return None
+            work_tick = tick
+        else:
+            # Live position: allow one-sided books. Missing ask is filled in
+            # normalize_tick_sides (hedge on a favourite). Missing bid is the
+            # PIT dying-book case — pass through so stop-loss can evaluate.
+            if best_bid is None and best_ask is None:
+                return None
+            if best_bid is None:
+                work_tick = tick
+            else:
+                work_tick = normalize_tick_sides(tick)
+                if work_tick is None:
+                    return None
 
         if pos and pos.state in (PositionState.HEDGED, PositionState.STOPPED):
             if self._try_begin_new_cycle(pos):
@@ -1414,12 +1428,23 @@ class GreenUpStrategy(BaseStrategy):
             return None
 
         best_bid = tick.get("best_bid")
-        if best_bid is None or best_bid > pos.stop_loss_trigger_price:
+        best_ask = tick.get("best_ask")
+        if best_bid is None:
+            # PIT T-0034: bid went blank while ask printed 1c; stop never fired
+            # and the game settled 0. Treat a blank bid as a stop only when the
+            # remaining ask is already at/below the trigger (dying book). A
+            # healthy ask with a missing bid is a transient WS gap — do not
+            # flatten. Both sides gone is left to settlement.
+            if best_ask is None or best_ask > pos.stop_loss_trigger_price:
+                if pos.stop_armed_at > 0:
+                    pos.stop_armed_at = 0.0
+                return None
+            best_bid = max(1, min(int(best_ask), MIN_BID_FLOOR_ESCALATE))
+        elif best_bid > pos.stop_loss_trigger_price:
             if pos.stop_armed_at > 0:
                 pos.stop_armed_at = 0.0
             return None
 
-        best_ask = tick.get("best_ask")
         if best_ask is None:
             return None
 

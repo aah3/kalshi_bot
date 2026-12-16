@@ -48,6 +48,7 @@ from strategy.execution_price import (
     resolve_yes_sell_exit,
 )
 from strategy.green_up_strategy import (
+    GreenUpPosition,
     GreenUpStrategy,
     PositionState,
     parse_stop_loss_cents,
@@ -307,6 +308,76 @@ def test_stop_loss_fires_when_bid_drops_enough():
     assert sig.limit_price == 14
     assert sig.size_cents == 14
     assert strat.get_position("T5").state == PositionState.STOPPING
+
+
+def test_blank_bid_at_floor_ask_fires_latched_market_ioc_stop():
+    """PIT T-0034: bid blank, ask 1c — flatten once, do not wait for settlement."""
+    strat = GreenUpStrategy(
+        entry_max_price=99,
+        hedge_trigger_price=100,
+        stop_loss_cents=10,
+        exit_price_mode=EntryPriceMode.CROSS_SPREAD,
+    )
+    strat.add_watch_ticker("T-PIT")
+    pos = strat.get_position("T-PIT")
+    pos.state = PositionState.ENTERED
+    pos.entry_price_cents = 8
+    pos.entry_stake_cents = 8
+    pos.entry_contracts = 1
+    pos.stop_loss_trigger_price = stop_loss_trigger_price(8, 10)
+
+    healthy = {"ticker": "T-PIT", "best_bid": None, "best_ask": 20, "spread": None}
+    assert strat.evaluate(healthy) is None
+    assert pos.state == PositionState.ENTERED
+
+    dying = {"ticker": "T-PIT", "best_bid": None, "best_ask": 1, "spread": None}
+    sig = strat.evaluate(dying)
+    assert sig is not None
+    assert sig.side.value == "yes"
+    assert sig.meta.get("phase") == "stop_loss"
+    assert sig.meta.get("order_type") == "market"
+    assert sig.meta.get("time_in_force") == "ioc"
+    assert sig.limit_price == 1
+    assert pos.state == PositionState.STOPPING
+    assert pos.stop_is_ioc is True
+
+    assert strat.evaluate(dying) is None
+
+
+def test_blank_book_both_sides_does_not_stop():
+    """Both sides gone: leave to settlement, do not spam market sells."""
+    strat = GreenUpStrategy(
+        entry_max_price=99,
+        hedge_trigger_price=100,
+        stop_loss_cents=10,
+        exit_price_mode=EntryPriceMode.CROSS_SPREAD,
+    )
+    strat.add_watch_ticker("T-DEAD")
+    pos = strat.get_position("T-DEAD")
+    pos.state = PositionState.ENTERED
+    pos.entry_price_cents = 8
+    pos.entry_stake_cents = 8
+    pos.entry_contracts = 1
+    pos.stop_loss_trigger_price = stop_loss_trigger_price(8, 10)
+
+    assert strat.evaluate(
+        {"ticker": "T-DEAD", "best_bid": None, "best_ask": None, "spread": None}
+    ) is None
+    assert pos.state == PositionState.ENTERED
+    assert pos.stop_is_ioc is False
+
+
+def test_watching_blank_bid_does_not_enter():
+    strat = GreenUpStrategy(
+        entry_max_price=25,
+        hedge_trigger_price=68,
+        entry_price_mode=EntryPriceMode.CROSS_SPREAD,
+    )
+    strat.add_watch_ticker("T-NB")
+    assert strat.evaluate(
+        {"ticker": "T-NB", "best_bid": None, "best_ask": 8, "spread": None}
+    ) is None
+    assert strat.get_position("T-NB").state != PositionState.ENTERED
 
 
 def test_passive_exit_stop_crosses_spread_to_bid():
