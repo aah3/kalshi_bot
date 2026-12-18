@@ -53,7 +53,9 @@ risk:
   max_position_cents: 100
   max_concurrent_positions: 1
   daily_loss_limit_cents: 500
-  max_drawdown_pct: 0.05
+  # Whole-account peak-to-trough. Adapter takes min(this, KALSHI_PROD_MAX_DRAWDOWN_PCT),
+  # so the env ceiling must be >= 0.50 or this silently stays at the 5% prod default.
+  max_drawdown_pct: 0.50
   max_sector_concentration: 1.0
 
 persistence:
