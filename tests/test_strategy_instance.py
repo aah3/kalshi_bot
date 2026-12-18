@@ -176,6 +176,7 @@ def test_example_prod_yaml_loads():
     assert inst.risk.max_position_cents == 100
     assert inst.risk.max_concurrent_positions == 1
     assert inst.risk.daily_loss_limit_cents == 500
+    assert inst.risk.max_drawdown_pct == 0.50
     assert inst.universe.discover.live_only is True
     assert inst.universe.discover.game_only is True
     assert inst.strategy_params["gu_entry_mode"] == "cross_spread"
@@ -443,6 +444,40 @@ def test_static_instance_rebinds_live_windows(monkeypatch):
     assert config.LIVE_MAX_MINUTES_SINCE_UPDATE == 120.0
 
 
+def test_apply_risk_sleeve_drawdown_is_min_of_yaml_and_env():
+    """YAML 50% only takes effect when the env ceiling is also >= 50%."""
+    import config
+    from orchestration.instance_adapter import _apply_risk_sleeve
+
+    data = _minimal_gu()
+    data["risk"] = {
+        "max_position_cents": 100,
+        "max_concurrent_positions": 1,
+        "daily_loss_limit_cents": 500,
+        "max_drawdown_pct": 0.50,
+    }
+    inst = parse_strategy_instance(data)
+    prev_dd = config.MAX_DRAWDOWN_PCT
+    prev_pos = config.MAX_POSITION_CENTS
+    prev_daily = config.DAILY_LOSS_LIMIT_CENTS
+    prev_conc = config.MAX_CONCURRENT_POSITIONS
+    try:
+        config.MAX_DRAWDOWN_PCT = 0.05
+        config.MAX_POSITION_CENTS = 100
+        config.DAILY_LOSS_LIMIT_CENTS = 500
+        _apply_risk_sleeve(inst)
+        assert config.MAX_DRAWDOWN_PCT == 0.05
+
+        config.MAX_DRAWDOWN_PCT = 0.50
+        _apply_risk_sleeve(inst)
+        assert abs(config.MAX_DRAWDOWN_PCT - 0.50) < 1e-9
+    finally:
+        config.MAX_DRAWDOWN_PCT = prev_dd
+        config.MAX_POSITION_CENTS = prev_pos
+        config.DAILY_LOSS_LIMIT_CENTS = prev_daily
+        config.MAX_CONCURRENT_POSITIONS = prev_conc
+
+
 if __name__ == "__main__":
     test_parse_green_up_instance()
     test_unknown_strategy_params_rejected()
@@ -457,4 +492,5 @@ if __name__ == "__main__":
     test_remove_watch_ticker_refuses_entered()
     test_universe_diff_drop_if_flat_protects_open()
     test_merge_args_sets_discover_flags()
+    test_apply_risk_sleeve_drawdown_is_min_of_yaml_and_env()
     print("ok")
