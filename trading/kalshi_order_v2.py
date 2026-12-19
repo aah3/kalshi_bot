@@ -67,6 +67,34 @@ def normalize_time_in_force(value: str | None) -> str:
     return _TIME_IN_FORCE_ALIASES[key]
 
 
+# GTC limits that must take the book (protective stops). post_only on a
+# cross-spread sell-at-bid is HTTP 400 ``post only cross`` — Soak 4 T-0038,
+# Soak 6 TIE (747 GTC) and BSU (~6k GTC).
+_TAKER_PHASES: frozenset[str] = frozenset({"stop_loss"})
+
+
+def should_post_only(
+    order_type: str,
+    time_in_force: str,
+    meta: dict[str, Any] | None = None,
+) -> bool:
+    """True for resting GTC limits that must not take; False for stop sells."""
+    if str(order_type or "").lower() != "limit":
+        return False
+    try:
+        tif = normalize_time_in_force(time_in_force)
+    except ValueError:
+        return False
+    if tif != "good_till_canceled":
+        return False
+    meta = meta or {}
+    if meta.get("post_only") is False:
+        return False
+    if str(meta.get("phase") or "") in _TAKER_PHASES:
+        return False
+    return True
+
+
 # ── Fractional contract sizing ───────────────────────────────────────────────
 
 def kalshi_order_count_fields(contracts: float) -> tuple[int, str]:

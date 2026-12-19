@@ -26,6 +26,7 @@ from trading.kalshi_order_v2 import (
     build_create_order_v2_body,
     normalize_time_in_force,
     parse_create_order_v2_response,
+    should_post_only,
     should_track_as_open_order,
 )
 from trading.kalshi_order_v2 import kalshi_order_count_fields
@@ -153,7 +154,7 @@ class ExecutionManager:
             time_in_force=time_in_force,
             yes_price=yes_price,
             no_price=no_price,
-            post_only=order_type == "limit" and time_in_force == "good_till_canceled",
+            post_only=should_post_only(order_type, time_in_force, meta),
         )
         body_str  = json.dumps(body, separators=(",", ":"))
         path      = CREATE_ORDER_V2_PATH

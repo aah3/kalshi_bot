@@ -7,6 +7,7 @@ from trading.kalshi_order_v2 import (
     build_create_order_v2_body,
     legacy_book_side,
     parse_create_order_v2_response,
+    should_post_only,
     should_track_as_open_order,
     yes_price_cents_from_legacy,
 )
@@ -90,6 +91,18 @@ def test_parse_create_order_v2_response_legacy_wrapper():
     )
     assert order["order_id"] == "legacy"
     assert order["status"] == "resting"
+
+
+def test_should_post_only_false_for_stop_loss_gtc():
+    assert should_post_only("limit", "gtc", {"phase": "stop_loss"}) is False
+    assert should_post_only("limit", "good_till_canceled", {"post_only": False}) is False
+    assert should_post_only("market", "gtc", {"phase": "hedge"}) is False
+
+
+def test_should_post_only_true_for_resting_hedge_and_entry():
+    assert should_post_only("limit", "gtc", {"phase": "hedge"}) is True
+    assert should_post_only("limit", "good_till_canceled", {"phase": "entry"}) is True
+    assert should_post_only("limit", "ioc", {"phase": "entry"}) is False
 
 
 def test_should_track_as_open_order():
