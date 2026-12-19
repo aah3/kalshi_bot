@@ -41,3 +41,47 @@ def test_count_green_up_open_states():
 
     strat._positions["A"].state = PositionState.HEDGED
     assert count_open_positions(strat) == 1
+
+
+def test_count_includes_blotter_leftover_not_in_strategy():
+    strat = GreenUpStrategy(entry_max_price=25, hedge_trigger_price=68)
+    strat.add_watch_ticker("HOF")
+    strat._positions["HOF"].state = PositionState.WATCHING
+    leftover = {"KXNCAAFGAME-26DEC19BSUTEX-BSU"}
+    # Candidate HOF is excluded (already WATCHING from evaluate); leftover still counts.
+    assert count_open_positions(
+        strat, exclude_ticker="HOF", extra_tickers=leftover
+    ) == 1
+    assert count_open_positions(strat, extra_tickers=leftover) == 2
+
+
+def test_restore_open_position_occupies_concurrent_slot():
+    strat = GreenUpStrategy(entry_max_price=30, hedge_trigger_price=35, stop_loss_cents=10)
+    leftover = "KXNCAAFGAME-26DEC19BSUTEX-BSU"
+    pos = strat.restore_open_position(
+        leftover,
+        entry_price_cents=19,
+        entry_stake_cents=19,
+        entry_contracts=1,
+    )
+    assert pos.state == PositionState.ENTERED
+    assert pos.hedge_trigger_price == 35
+    assert pos.stop_loss_trigger_price == 9
+    assert count_open_positions(strat) == 1
+    assert count_open_positions(strat, exclude_ticker="HOF") == 1
+
+
+def test_restore_hedged_does_not_occupy_working_slot():
+    strat = GreenUpStrategy(entry_max_price=30, hedge_trigger_price=35)
+    leftover = "HEDGED-1"
+    pos = strat.restore_open_position(
+        leftover,
+        entry_price_cents=20,
+        entry_stake_cents=20,
+        entry_contracts=1,
+        hedged=True,
+        hedge_price_cents=40,
+        hedge_stake_cents=13,
+    )
+    assert pos.state == PositionState.HEDGED
+    assert count_open_positions(strat) == 0

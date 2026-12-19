@@ -357,7 +357,9 @@ async def on_tick(tick: dict[str, Any]) -> None:
         from strategy.position_limits import count_open_positions
 
         open_count = count_open_positions(
-            _strategy, exclude_ticker=signal_obj.ticker
+            _strategy,
+            exclude_ticker=signal_obj.ticker,
+            extra_tickers=_reservation_tickers(),
         )
         if open_count >= _max_concurrent_positions:
             logger.info(
@@ -558,6 +560,105 @@ def _restore_active_trades_from_blotter() -> None:
         trade_id = row.get("trade_id")
         if ticker and trade_id:
             _active_trades[ticker] = trade_id
+
+
+def _reservation_tickers() -> set[str]:
+    """Tickers that occupy the working concurrent slot besides strategy state.
+
+    Open / partially-hedged blotter leftovers (e.g. T-0039) plus in-flight
+    submits. Hedged parents have locked P&L and do not consume the slot.
+    """
+    reserved: set[str] = set()
+    if _blotter:
+        for row in _blotter.open_positions_summary():
+            ticker = row.get("ticker")
+            status = str(row.get("status") or "").lower()
+            if ticker and status in ("open", "partially_hedged"):
+                reserved.add(str(ticker))
+    for ctx in _pending_orders.values():
+        ticker = ctx.get("ticker")
+        if ticker:
+            reserved.add(str(ticker))
+    for ctx in _inflight_submits.values():
+        ticker = ctx.get("ticker")
+        if ticker:
+            reserved.add(str(ticker))
+    return reserved
+
+
+def _restore_strategy_positions_from_blotter() -> list[str]:
+    """Rehydrate strategy state + return leftover tickers to put on the watchlist."""
+    if not _blotter or _strategy is None:
+        return []
+
+    from strategy.green_up_strategy import GreenUpStrategy
+    from strategy.high_prob_strategy import HighProbStrategy
+
+    seeded: list[str] = []
+    for row in _blotter.open_positions_summary():
+        ticker = row.get("ticker")
+        trade_id = row.get("trade_id")
+        status = str(row.get("status") or "").lower()
+        if not ticker:
+            continue
+        legs = _blotter.get_legs_for_trade(trade_id) if trade_id else []
+        entry_legs = [
+            leg for leg in legs
+            if str(getattr(leg, "trade_type", "")).lower() in ("entry", "leg_1")
+        ]
+        if not entry_legs:
+            entry_legs = [
+                leg for leg in legs
+                if str(getattr(leg, "side", "")).lower() == "yes"
+            ]
+        hedge_legs = [
+            leg for leg in legs
+            if str(getattr(leg, "trade_type", "")).lower() == "hedge"
+        ]
+        entry_price = int(getattr(entry_legs[0], "entry_price", 0) or 0) if entry_legs else 0
+        entry_contracts = sum(int(getattr(leg, "contracts", 0) or 0) for leg in entry_legs)
+        entry_stake = sum(
+            int(getattr(leg, "entry_price", 0) or 0) * int(getattr(leg, "contracts", 0) or 0)
+            for leg in entry_legs
+        )
+        if entry_stake <= 0:
+            entry_stake = int(row.get("total_cost_cents") or 0)
+        if entry_contracts <= 0:
+            entry_contracts = int(row.get("total_contracts") or 0)
+        if entry_price <= 0:
+            logger.warning(
+                "Skipping strategy restore — missing entry price",
+                ticker=ticker,
+                trade_id=trade_id,
+            )
+            seeded.append(str(ticker))
+            continue
+
+        hedged = status == "hedged" or bool(hedge_legs)
+        hedge_price = int(getattr(hedge_legs[0], "entry_price", 0) or 0) if hedge_legs else 0
+        hedge_stake = sum(
+            int(getattr(leg, "entry_price", 0) or 0) * int(getattr(leg, "contracts", 0) or 0)
+            for leg in hedge_legs
+        )
+
+        if isinstance(_strategy, GreenUpStrategy):
+            _strategy.restore_open_position(
+                str(ticker),
+                entry_price_cents=entry_price,
+                entry_stake_cents=entry_stake,
+                entry_contracts=entry_contracts,
+                hedged=hedged,
+                hedge_price_cents=hedge_price,
+                hedge_stake_cents=hedge_stake,
+            )
+        elif isinstance(_strategy, HighProbStrategy):
+            _strategy.restore_open_position(
+                str(ticker),
+                entry_price_cents=entry_price,
+                entry_stake_cents=entry_stake,
+            )
+        seeded.append(str(ticker))
+    return seeded
 
 
 def _build_pending_context(
@@ -2211,6 +2312,13 @@ async def main(args: argparse.Namespace | None = None) -> None:
     rate_limiter     = RateLimiter()
     _store           = MetricsStore(db_path=config.DB_PATH)
     _blotter         = Blotter(db_path=config.DB_PATH)
+    leftover_tickers = _restore_strategy_positions_from_blotter()
+    _restore_active_trades_from_blotter()
+    for leftover in leftover_tickers:
+        if leftover not in tickers:
+            tickers.append(leftover)
+        if leftover not in _session_tickers:
+            _session_tickers.append(leftover)
     calculator       = MetricsCalculator(_store)
     _circuit_breaker = CircuitBreaker(kill_switch=kill_switch)
     _execution       = ExecutionManager(credentials, rate_limiter)
@@ -2474,14 +2582,14 @@ async def main(args: argparse.Namespace | None = None) -> None:
     metrics = calculator.all_metrics()
     logger.info("Startup metrics snapshot", **metrics)
 
-    # Resume open positions from previous session
+    # Resume open positions from previous session (state restored before WS connect)
     open_pos = _blotter.open_positions_summary()
     if open_pos:
-        _restore_active_trades_from_blotter()
         logger.info(
             f"Resuming with {len(open_pos)} open positions from previous session",
             open_positions=[p["trade_id"] for p in open_pos],
             active_trade_map=dict(_active_trades),
+            restored_tickers=leftover_tickers,
         )
 
     # ── Run until shutdown event ──────────────────────────────────────────────

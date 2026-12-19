@@ -40,6 +40,8 @@ Fixed to this scope until the operator explicitly asks otherwise:
   the $1 micro-pilot. **Drawdown %** stays whole-account as a catastrophe
   ceiling (`max_drawdown_pct: 0.50`). Soaks 4–5 died on whole-account $5
   session loss; do not revert `scope` to `account` without operator sign-off.
+- Leftover blotter parents (e.g. T-0039) occupy `max_concurrent_positions`
+  and are rehydrated into strategy state on startup. Do not flatten them.
 - Do not re-register Task Scheduler autostart unless the operator explicitly
   asks for an unattended overnight soak
 

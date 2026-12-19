@@ -274,6 +274,36 @@ def test_universe_diff_drop_if_flat_protects_open():
     assert "OLD2" in diff.dropped
 
 
+def test_universe_diff_seeds_blotter_leftover_not_watching():
+    inst = parse_strategy_instance(_minimal_gu())
+    strat = GreenUpStrategy(entry_max_price=30)
+    for t in ("HOF", "COV", "TIE"):
+        strat.add_watch_ticker(t)
+    leftover = "KXNCAAFGAME-26DEC19BSUTEX-BSU"
+    blotter = SimpleNamespace(
+        open_positions_summary=lambda: [
+            {"ticker": leftover, "trade_id": "T-0039", "status": "open"}
+        ]
+    )
+    ingestor = SimpleNamespace(
+        tickers=["HOF", "COV", "TIE"],
+        add_tickers=lambda xs: xs,
+        remove_tickers=lambda xs: xs,
+    )
+    mgr = UniverseManager(
+        instance=inst,
+        criteria=None,
+        strategy=strat,
+        ingestor=ingestor,
+        watching=["HOF", "COV", "TIE"],
+        blotter=blotter,
+    )
+    diff = mgr.compute_diff(["HOF", "COV", "TIE"])
+    assert leftover in diff.protected
+    assert leftover in diff.added
+    assert leftover in diff.desired
+
+
 def test_merge_args_sets_discover_flags():
     from orchestration.instance_adapter import _merge_args_from_instance
 
@@ -526,6 +556,7 @@ if __name__ == "__main__":
     test_ticker_is_protected_green_up()
     test_remove_watch_ticker_refuses_entered()
     test_universe_diff_drop_if_flat_protects_open()
+    test_universe_diff_seeds_blotter_leftover_not_watching()
     test_merge_args_sets_discover_flags()
     test_apply_risk_sleeve_drawdown_is_min_of_yaml_and_env()
     print("ok")

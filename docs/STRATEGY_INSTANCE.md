@@ -38,7 +38,10 @@ Requires `PyYAML` (`pip install -r requirements.txt`).
 - **`refresh_seconds: null`** → startup-only discover (legacy behavior).
 - **Drop policy** never unsubscribes tickers with open strategy state, resting
   orders, or blotter open/hedged trades. Protected tickers may temporarily
-  exceed `max_watchlist`.
+  exceed `max_watchlist`. Leftover blotter inventory that is not in the
+  current discover set is rehydrated into strategy state (ENTERED/HEDGED),
+  seeded onto the watchlist, and counted toward `max_concurrent_positions`
+  so a restart cannot send a second entry while e.g. T-0039 is still open.
 - **Risk sleeve** may tighten env-profile ceilings, never raise them.
 - **`risk.scope: sleeve`** (prod default) applies session/daily loss to
   blotter-owned tickers only. Drawdown % is still whole-account. `account`
