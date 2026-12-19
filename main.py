@@ -29,6 +29,7 @@ import logging
 import os
 import signal
 import sys
+import time
 from typing import Any
 
 import config
@@ -115,6 +116,8 @@ _processed_fill_ids: set[str] = set()
 _max_concurrent_positions: int = 0
 _live_rules = None
 _portfolio_snapshot = None  # latest exchange-backed snapshot (risk sync)
+_CONCURRENT_SKIP_LOG_INTERVAL_S = 60.0
+_concurrent_skip_log_at: dict[str, float] = {}
 
 
 def _rollback_pending_entry(ticker: str) -> None:
@@ -147,6 +150,129 @@ def _rollback_pending_entry(ticker: str) -> None:
         pos = _strategy.get_position(ticker)
         if pos and pos.state == MRState.WATCHING:
             pos.state = MRState.SCANNING
+
+
+def _is_immediate_or_cancel(meta: dict[str, Any] | None) -> bool:
+    meta = meta or {}
+    order_type = str(meta.get("order_type") or "").lower()
+    tif = str(meta.get("time_in_force") or "").lower()
+    return order_type == "market" or tif in ("ioc", "immediate_or_cancel")
+
+
+def _order_count_field(order: dict[str, Any], key: str) -> float:
+    try:
+        return float(order.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _is_unfilled_ioc_entry(
+    order: dict[str, Any] | None,
+    phase: str,
+    meta: dict[str, Any] | None,
+) -> bool:
+    """True when an IOC/market entry was accepted but filled nothing.
+
+    Those orders never emit a fill, so WATCHING + _pending_orders would
+    otherwise pin the concurrent slot until restart.
+    """
+    if phase not in ("entry", "leg_1") or not order:
+        return False
+    if not _is_immediate_or_cancel(meta):
+        return False
+    if _order_count_field(order, "fill_count") > 0:
+        return False
+    status = str(order.get("status") or "").lower()
+    remaining = _order_count_field(order, "remaining_count")
+    return remaining <= 0 or status in ("canceled", "cancelled")
+
+
+def _release_unfilled_ioc_entry(order_id: str, ticker: str) -> None:
+    """Drop pending/open tracking and roll WATCHING back so the slot is free."""
+    _pending_orders.pop(order_id, None)
+    _inflight_submits.pop(ticker, None)
+    if _execution is not None:
+        _execution._open_orders.pop(order_id, None)
+    _rollback_pending_entry(ticker)
+    logger.info(
+        "IOC entry unfilled — released concurrent slot",
+        ticker=ticker,
+        order_id=order_id,
+        reason="ioc_unfilled",
+    )
+
+
+def _track_submitted_order(
+    order: dict[str, Any],
+    *,
+    ticker: str,
+    phase: str,
+    meta: dict[str, Any],
+    signal_obj: Any,
+    submit_ctx: dict[str, Any],
+) -> None:
+    """Record a successful submit; release the slot on IOC 0-fill entries."""
+    order_id = order.get("order_id", "")
+    _pending_orders[order_id] = _inflight_submits.pop(ticker, submit_ctx)
+
+    if _is_unfilled_ioc_entry(order, phase, meta):
+        _release_unfilled_ioc_entry(order_id, ticker)
+        return
+
+    if phase == "stop_loss":
+        from strategy.green_up_strategy import GreenUpStrategy
+        from strategy.high_prob_strategy import HighProbStrategy
+        from strategy.mean_reversion_strategy import MeanReversionStrategy
+
+        if isinstance(_strategy, GreenUpStrategy):
+            tif = str(meta.get("time_in_force") or "").lower()
+            _strategy.register_stop_order(
+                ticker,
+                order_id,
+                signal_obj.limit_price,
+                ioc=(
+                    meta.get("order_type") == "market"
+                    or tif in ("ioc", "immediate_or_cancel")
+                ),
+            )
+        elif isinstance(_strategy, (HighProbStrategy, MeanReversionStrategy)):
+            _strategy.register_stop_order(ticker, order_id)
+
+    if phase == "exit":
+        from strategy.high_prob_strategy import HighProbStrategy
+        from strategy.mean_reversion_strategy import MeanReversionStrategy
+
+        if isinstance(_strategy, (HighProbStrategy, MeanReversionStrategy)):
+            _strategy.register_tp_order(
+                ticker, order_id, signal_obj.limit_price
+            )
+
+    if phase == "hedge":
+        from strategy.green_up_strategy import GreenUpStrategy
+
+        if isinstance(_strategy, GreenUpStrategy):
+            _strategy.register_hedge_order(
+                ticker, order_id, signal_obj.limit_price
+            )
+
+    if _alert_manager:
+        _alert_manager.register_order(order_id, ticker)
+
+
+def _log_concurrent_skip(ticker: str, open_count: int) -> None:
+    """Log max-concurrent skips at most once per ticker per interval."""
+    now = time.monotonic()
+    last = _concurrent_skip_log_at.get(ticker, 0.0)
+    if now - last < _CONCURRENT_SKIP_LOG_INTERVAL_S:
+        return
+    _concurrent_skip_log_at[ticker] = now
+    logger.info(
+        "Skipping entry — max concurrent positions reached",
+        ticker=ticker,
+        open_count=open_count,
+        max_concurrent=_max_concurrent_positions,
+        reason="max_concurrent",
+    )
 
 
 def _rollback_pending_exit(ticker: str, phase: str) -> None:
@@ -362,12 +488,7 @@ async def on_tick(tick: dict[str, Any]) -> None:
             extra_tickers=_reservation_tickers(),
         )
         if open_count >= _max_concurrent_positions:
-            logger.info(
-                "Skipping entry — max concurrent positions reached",
-                ticker=signal_obj.ticker,
-                open_count=open_count,
-                max_concurrent=_max_concurrent_positions,
-            )
+            _log_concurrent_skip(signal_obj.ticker, open_count)
             _rollback_pending_entry(signal_obj.ticker)
             return
 
@@ -485,47 +606,14 @@ async def on_tick(tick: dict[str, Any]) -> None:
                 _rollback_pending_stop(ticker)
         return
 
-    order_id = order.get("order_id", "")
-    _pending_orders[order_id] = _inflight_submits.pop(ticker, submit_ctx)
-
-    if phase == "stop_loss":
-        from strategy.green_up_strategy import GreenUpStrategy
-        from strategy.high_prob_strategy import HighProbStrategy
-        from strategy.mean_reversion_strategy import MeanReversionStrategy
-
-        if isinstance(_strategy, GreenUpStrategy):
-            tif = str(meta.get("time_in_force") or "").lower()
-            _strategy.register_stop_order(
-                ticker,
-                order_id,
-                signal_obj.limit_price,
-                ioc=(
-                    meta.get("order_type") == "market"
-                    or tif in ("ioc", "immediate_or_cancel")
-                ),
-            )
-        elif isinstance(_strategy, (HighProbStrategy, MeanReversionStrategy)):
-            _strategy.register_stop_order(ticker, order_id)
-
-    if phase == "exit":
-        from strategy.high_prob_strategy import HighProbStrategy
-        from strategy.mean_reversion_strategy import MeanReversionStrategy
-
-        if isinstance(_strategy, (HighProbStrategy, MeanReversionStrategy)):
-            _strategy.register_tp_order(
-                ticker, order_id, signal_obj.limit_price
-            )
-
-    if phase == "hedge":
-        from strategy.green_up_strategy import GreenUpStrategy
-
-        if isinstance(_strategy, GreenUpStrategy):
-            _strategy.register_hedge_order(
-                ticker, order_id, signal_obj.limit_price
-            )
-
-    if _alert_manager:
-        _alert_manager.register_order(order_id, ticker)
+    _track_submitted_order(
+        order,
+        ticker=ticker,
+        phase=phase,
+        meta=meta,
+        signal_obj=signal_obj,
+        submit_ctx=submit_ctx,
+    )
 
 
 # ── Fill confirmed (WebSocket or REST reconciliation) ─────────────────────────
@@ -2189,6 +2277,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
             logger.error("StrategyInstance is disabled", instance_id=instance.id)
             sys.exit(1)
         apply_instance_runtime(instance, args)
+        config._print_startup_banner()
         _instance_id = instance.id
         logger.info(
             "StrategyInstance loaded",

@@ -498,6 +498,23 @@ def test_exit_fill_ignores_unrelated_order_id():
     assert pos.state == PositionState.EXIT_PENDING
 
 
+def test_restore_open_position_occupies_concurrent_slot():
+    from strategy.position_limits import count_open_positions
+
+    strat = HighProbStrategy(min_yes_ask=85, min_roi_pct=0.0)
+    leftover = "KXTEST-HP-LEFTOVER"
+    pos = strat.restore_open_position(
+        leftover,
+        entry_price_cents=90,
+        entry_stake_cents=90,
+    )
+    assert pos.state == PositionState.ENTERED
+    assert pos.entry_price_cents == 90
+    assert leftover in strat._watch_tickers
+    assert count_open_positions(strat) == 1
+    assert count_open_positions(strat, exclude_ticker="OTHER") == 1
+
+
 if __name__ == "__main__":
     import pytest
     pytest.main([__file__, "-v"])

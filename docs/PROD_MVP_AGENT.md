@@ -47,6 +47,11 @@ Fixed to this scope until the operator explicitly asks otherwise:
 
 ## Status (as of 2026-12-19)
 
+- Sleeve session-loss (`risk.scope: sleeve`) and leftover blotter restore
+  landed on `main` via PRs #10 and #11. Soak 6 is still the pre-restore
+  process until a cooperative restart. IOC 0-fill entries must not pin
+  `max_concurrent_positions`; skip-log flood is throttled on the follow-up
+  branch.
 - Three attended $1 sessions plus one ~4.5h always-on run completed; hedge
   proven (T-0002, T-0005), leftover-parent settlements work (T-0004)
 - Kill-switch alerting (`risk/kill_switch_alert.py`,
