@@ -224,3 +224,19 @@ def parse_create_order_v2_response(raw: dict[str, Any]) -> dict[str, Any]:
         else:
             order["status"] = "canceled"
     return order
+
+
+def should_track_as_open_order(order: dict[str, Any]) -> bool:
+    """False when create-order already closed (IOC miss or fully filled)."""
+    if not isinstance(order, dict):
+        return False
+    status = str(order.get("status") or "").lower()
+    if status in ("canceled", "cancelled", "executed"):
+        return False
+    if "remaining_count" in order:
+        try:
+            remaining = float(order.get("remaining_count") or 0)
+        except (TypeError, ValueError):
+            remaining = 0.0
+        return remaining > 0
+    return True

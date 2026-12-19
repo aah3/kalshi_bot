@@ -42,6 +42,9 @@ Requires `PyYAML` (`pip install -r requirements.txt`).
   current discover set is rehydrated into strategy state (ENTERED/HEDGED),
   seeded onto the watchlist, and counted toward `max_concurrent_positions`
   so a restart cannot send a second entry while e.g. T-0039 is still open.
+  An IOC/market entry that returns `fill_count=0` rolls WATCHING back to
+  SCANNING and drops `_pending_orders` so a miss cannot pin the slot.
+  Max-concurrent skip logs are throttled (once per ticker per 60s).
 - **Risk sleeve** may tighten env-profile ceilings, never raise them.
 - **`risk.scope: sleeve`** (prod default) applies session/daily loss to
   blotter-owned tickers only. Drawdown % is still whole-account. `account`

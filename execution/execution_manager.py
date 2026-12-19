@@ -26,6 +26,7 @@ from trading.kalshi_order_v2 import (
     build_create_order_v2_body,
     normalize_time_in_force,
     parse_create_order_v2_response,
+    should_track_as_open_order,
 )
 from trading.kalshi_order_v2 import kalshi_order_count_fields
 
@@ -214,7 +215,8 @@ class ExecutionManager:
                     raw = await resp.json()
                     order = parse_create_order_v2_response(raw)
                     order["ticker"] = signal.ticker
-                    self._open_orders[order.get("order_id", client_order_id)] = order
+                    if should_track_as_open_order(order):
+                        self._open_orders[order.get("order_id", client_order_id)] = order
                     return order
 
                 except (aiohttp.ClientError, RuntimeError) as exc:
