@@ -46,9 +46,27 @@ import pytest
 _CONFIG_CONSUMER_MODULES = (
     "discovery.market_math",
     "discovery.ticker_selector",
+    "discovery.discovery_presets",
     "strategy.high_prob_strategy",
+    "strategy.green_up_strategy",
+    "strategy.mean_reversion_strategy",
     "risk.circuit_breaker",
+    "orchestration.instance_adapter",
 )
+
+
+def _is_real_config(mod: object | None) -> bool:
+    return mod is not None and hasattr(mod, "DAILY_LOSS_LIMIT_CENTS")
+
+
+def restore_real_config() -> None:
+    """Reload ``config.py`` if a test left a stub in ``sys.modules``."""
+    cfg = sys.modules.get("config")
+    if _is_real_config(cfg):
+        return
+    sys.modules.pop("config", None)
+    import config as real_config  # noqa: F401
+    sys.modules["config"] = real_config
 
 
 def sync_config_bindings() -> None:
@@ -67,4 +85,5 @@ def _rebind_config_after_profile_tests():
     """Keep consumer modules aligned when another test reloaded config."""
     sync_config_bindings()
     yield
+    restore_real_config()
     sync_config_bindings()

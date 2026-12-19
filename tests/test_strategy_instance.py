@@ -71,6 +71,16 @@ def test_parse_green_up_instance():
     assert inst.lifecycle.on_flat == "keep_running"
 
 
+def test_invalid_risk_scope_rejected():
+    data = _minimal_gu()
+    data["risk"] = {"scope": "bot_only"}
+    try:
+        parse_strategy_instance(data)
+        assert False, "expected StrategyInstanceError"
+    except StrategyInstanceError as exc:
+        assert "risk.scope" in str(exc)
+
+
 def test_unknown_strategy_params_rejected():
     data = _minimal_gu()
     data["strategy_params"]["hp_stake_cents"] = 100
@@ -177,12 +187,31 @@ def test_example_prod_yaml_loads():
     assert inst.risk.max_concurrent_positions == 1
     assert inst.risk.daily_loss_limit_cents == 500
     assert inst.risk.max_drawdown_pct == 0.50
+    assert inst.risk.scope == "sleeve"
     assert inst.universe.discover.live_only is True
     assert inst.universe.discover.game_only is True
     assert inst.strategy_params["gu_entry_mode"] == "cross_spread"
     criteria = criteria_from_instance(inst)
     assert criteria is not None
     assert criteria.game_only is True
+
+
+def test_example_hp_prod_yaml_loads():
+    root = Path(__file__).resolve().parents[1]
+    path = root / "config" / "instances" / "hp_sports_favorites.prod.yaml"
+    if not path.exists():
+        return
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        return
+    inst = load_strategy_instance(path)
+    assert inst.id == "hp_sports_favorites_prod"
+    assert inst.strategy == "high_prob"
+    assert inst.risk.max_position_cents == 100
+    assert inst.risk.max_concurrent_positions == 1
+    assert inst.risk.scope == "sleeve"
+    assert inst.persistence.db_path == "kalshi_bot_prod_hp_sports.db"
 
 
 def test_runtime_max_minutes_from_yaml():
@@ -455,12 +484,14 @@ def test_apply_risk_sleeve_drawdown_is_min_of_yaml_and_env():
         "max_concurrent_positions": 1,
         "daily_loss_limit_cents": 500,
         "max_drawdown_pct": 0.50,
+        "scope": "sleeve",
     }
     inst = parse_strategy_instance(data)
     prev_dd = config.MAX_DRAWDOWN_PCT
     prev_pos = config.MAX_POSITION_CENTS
     prev_daily = config.DAILY_LOSS_LIMIT_CENTS
     prev_conc = config.MAX_CONCURRENT_POSITIONS
+    prev_scope = getattr(config, "RISK_SCOPE", "account")
     try:
         config.MAX_DRAWDOWN_PCT = 0.05
         config.MAX_POSITION_CENTS = 100
@@ -471,15 +502,18 @@ def test_apply_risk_sleeve_drawdown_is_min_of_yaml_and_env():
         config.MAX_DRAWDOWN_PCT = 0.50
         _apply_risk_sleeve(inst)
         assert abs(config.MAX_DRAWDOWN_PCT - 0.50) < 1e-9
+        assert config.RISK_SCOPE == "sleeve"
     finally:
         config.MAX_DRAWDOWN_PCT = prev_dd
         config.MAX_POSITION_CENTS = prev_pos
         config.DAILY_LOSS_LIMIT_CENTS = prev_daily
         config.MAX_CONCURRENT_POSITIONS = prev_conc
+        config.RISK_SCOPE = prev_scope
 
 
 if __name__ == "__main__":
     test_parse_green_up_instance()
+    test_invalid_risk_scope_rejected()
     test_unknown_strategy_params_rejected()
     test_static_requires_tickers()
     test_load_yaml_and_json_roundtrip()
@@ -487,6 +521,7 @@ if __name__ == "__main__":
     test_build_strategy_kwargs_and_criteria()
     test_example_demo_yaml_loads()
     test_example_prod_yaml_loads()
+    test_example_hp_prod_yaml_loads()
     test_runtime_max_minutes_from_yaml()
     test_ticker_is_protected_green_up()
     test_remove_watch_ticker_refuses_entered()

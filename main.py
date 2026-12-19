@@ -974,6 +974,39 @@ def on_fill_received(fill: dict[str, Any]) -> None:
 
 # ── Kill switch (circuit breaker callback) ────────────────────────────────────
 
+def _collect_owned_tickers() -> set[str]:
+    """Tickers the bot owns (blotter open/hedged + in-memory strategy + pending)."""
+    owned: set[str] = set()
+    if _blotter:
+        for row in _blotter.open_positions_summary():
+            ticker = row.get("ticker")
+            if ticker:
+                owned.add(str(ticker))
+    if _strategy is not None:
+        positions = getattr(_strategy, "_positions", None)
+        if isinstance(positions, dict):
+            owned.update(str(t) for t in positions)
+    for ctx in _pending_orders.values():
+        ticker = ctx.get("ticker")
+        if ticker:
+            owned.add(str(ticker))
+    for ctx in _inflight_submits.values():
+        ticker = ctx.get("ticker")
+        if ticker:
+            owned.add(str(ticker))
+    owned.update(_active_trades.keys())
+    return owned
+
+
+def _sync_circuit_breaker(snap) -> None:
+    """Push the latest portfolio snapshot into the breaker with sleeve tickers."""
+    if _circuit_breaker is None:
+        return
+    if str(getattr(config, "RISK_SCOPE", "account")).lower() == "sleeve":
+        _circuit_breaker.set_owned_tickers(_collect_owned_tickers())
+    _circuit_breaker.sync_from_portfolio(snap)
+
+
 async def _portfolio_risk_sync_loop(interval_seconds: float) -> None:
     """Refresh exchange portfolio and sync circuit breaker + entry-gate cache."""
     global _portfolio_snapshot
@@ -983,8 +1016,7 @@ async def _portfolio_risk_sync_loop(interval_seconds: float) -> None:
             if _portfolio_monitor:
                 snap = await _portfolio_monitor.refresh()
                 _portfolio_snapshot = snap
-                if _circuit_breaker:
-                    _circuit_breaker.sync_from_portfolio(snap)
+                _sync_circuit_breaker(snap)
         except Exception as exc:
             logger.warning(f"Portfolio risk sync failed: {exc}")
         try:
@@ -2068,6 +2100,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
             daily_loss_limit_cents=config.DAILY_LOSS_LIMIT_CENTS,
             max_position_cents=config.MAX_POSITION_CENTS,
             max_concurrent_positions=config.MAX_CONCURRENT_POSITIONS,
+            risk_scope=getattr(config, "RISK_SCOPE", "account"),
         )
 
     if args.quiet or not config.LOG_CONSOLE:
@@ -2263,7 +2296,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
         await _register_markets_for_tickers(
             registry_tickers, credentials, rate_limiter
         )
-        _circuit_breaker.sync_from_portfolio(_portfolio_snapshot)
+        _sync_circuit_breaker(_portfolio_snapshot)
     except Exception as exc:
         logger.warning(f"Initial portfolio risk sync failed: {exc}")
         await _register_markets_for_tickers(tickers, credentials, rate_limiter)

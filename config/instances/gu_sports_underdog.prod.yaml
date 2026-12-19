@@ -53,8 +53,12 @@ risk:
   max_position_cents: 100
   max_concurrent_positions: 1
   daily_loss_limit_cents: 500
-  # Whole-account peak-to-trough. Adapter takes min(this, KALSHI_PROD_MAX_DRAWDOWN_PCT),
-  # so the env ceiling must be >= 0.50 or this silently stays at the 5% prod default.
+  # Session/daily loss is blotter-owned tickers only. Operator politics / ANTREV
+  # marks must not halt the $1 sleeve (soaks 4–5 died on whole-account $5).
+  scope: sleeve
+  # Whole-account peak-to-trough catastrophe ceiling. Adapter takes
+  # min(this, KALSHI_PROD_MAX_DRAWDOWN_PCT), so the env ceiling must be >= 0.50
+  # or this silently stays at the 5% prod default.
   max_drawdown_pct: 0.50
   max_sector_concentration: 1.0
 

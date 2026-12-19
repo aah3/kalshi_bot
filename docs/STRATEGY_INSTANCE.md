@@ -10,7 +10,7 @@ with mid-session rediscovery, without rewriting strategy/execution cores.
 | Schema + YAML/JSON loader | `orchestration/strategy_instance.py` |
 | Adapter → CLI args / criteria / risk | `orchestration/instance_adapter.py` |
 | Universe refresh (add/drop watch) | `orchestration/universe_manager.py` |
-| Example instances | `config/instances/*.demo.yaml` |
+| Example instances | `config/instances/*.{demo,prod}.yaml` |
 | CLI | `python main.py --instance PATH [--instance-id ID]` |
 
 ## Run (demo)
@@ -40,6 +40,9 @@ Requires `PyYAML` (`pip install -r requirements.txt`).
   orders, or blotter open/hedged trades. Protected tickers may temporarily
   exceed `max_watchlist`.
 - **Risk sleeve** may tighten env-profile ceilings, never raise them.
+- **`risk.scope: sleeve`** (prod default) applies session/daily loss to
+  blotter-owned tickers only. Drawdown % is still whole-account. `account`
+  restores the legacy whole-portfolio session-loss kill switch.
 - **`instance_id`** is written into blotter `strategy_meta` and startup logs.
 - **Lifecycle** `on_flat: keep_running` (default in examples) leaves the process
   up when flat so rediscovery can find new markets.

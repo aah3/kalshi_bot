@@ -275,6 +275,10 @@ DAILY_LOSS_LIMIT_CENTS: int = _resolve_env_int(
     demo_default=50_000,
     prod_default=500,
 )
+# account = whole-portfolio session P&L (legacy). sleeve = blotter-owned
+# tickers only. Drawdown % stays whole-account in both modes.
+_RISK_SCOPE_RAW = os.getenv("KALSHI_RISK_SCOPE", "account").strip().lower()
+RISK_SCOPE: str = _RISK_SCOPE_RAW if _RISK_SCOPE_RAW in ("sleeve", "account") else "account"
 
 LIVE_TRADING_ONLY: bool = os.getenv("KALSHI_LIVE_ONLY", "true").strip().lower() in (
     "1", "true", "yes", "on",
@@ -356,6 +360,7 @@ def _risk_profile_line() -> str:
         f"max_position=${MAX_POSITION_CENTS / 100:.2f}  "
         f"daily_loss_limit=${DAILY_LOSS_LIMIT_CENTS / 100:.2f}  "
         f"max_drawdown={MAX_DRAWDOWN_PCT:.0%}  "
+        f"risk_scope={RISK_SCOPE}  "
         f"concurrent_positions={MAX_CONCURRENT_POSITIONS or 'unlimited'}  "
         f"db={DB_PATH}  log={LOG_FILE}"
     )
