@@ -116,6 +116,9 @@ class RiskSleeve:
     daily_loss_limit_cents: int | None = None
     max_drawdown_pct: float | None = None
     max_sector_concentration: float | None = None
+    # sleeve = session/daily loss on blotter-owned tickers only.
+    # account = whole-portfolio session P&L (legacy). Drawdown % is always account.
+    scope: str | None = None
 
 
 @dataclass(frozen=True)
@@ -228,6 +231,13 @@ def parse_strategy_instance(data: dict[str, Any]) -> StrategyInstance:
     _validate_strategy_params(strategy, params)
 
     risk = _parse_dataclass(RiskSleeve, data.get("risk") or {}, "risk")
+    if risk.scope is not None and str(risk.scope).strip().lower() not in (
+        "sleeve",
+        "account",
+    ):
+        raise StrategyInstanceError(
+            f"Invalid risk.scope={risk.scope!r}; choose sleeve or account"
+        )
     persistence = _parse_dataclass(
         PersistenceConfig, data.get("persistence") or {}, "persistence"
     )

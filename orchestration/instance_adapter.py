@@ -186,6 +186,18 @@ def _apply_risk_sleeve(instance: StrategyInstance) -> None:
             r.max_sector_concentration
         )
 
+    if r.scope is not None:
+        scope = str(r.scope).strip().lower()
+        if scope not in ("sleeve", "account"):
+            logger.warning(
+                "Instance risk.scope ignored (use sleeve or account)",
+                instance_id=instance.id,
+                requested=r.scope,
+            )
+        else:
+            config.RISK_SCOPE = scope
+            os.environ["KALSHI_RISK_SCOPE"] = scope
+
 
 def _merge_args_from_instance(
     instance: StrategyInstance,

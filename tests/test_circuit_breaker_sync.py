@@ -116,3 +116,104 @@ def test_sync_trips_on_unrealised_session_loss(cb: CircuitBreaker, monkeypatch):
     )
     cb.sync_from_portfolio(snap)
     assert cb.is_tripped
+
+
+def _pos(ticker: str, unrl: int, cost: int = 100) -> Position:
+    p = Position(
+        ticker=ticker,
+        side="yes",
+        contracts=1,
+        avg_entry_price=50,
+    )
+    p.cost_basis = cost
+    p.current_value = cost + unrl
+    p.unrealised_pnl = unrl
+    p.mark_price = 50
+    return p
+
+
+def test_sleeve_scope_ignores_operator_marks(cb: CircuitBreaker, monkeypatch):
+    """Soak 5: operator marks −$5.65 must not trip the $5 sleeve limit."""
+    monkeypatch.setattr(cb_mod.config, "DAILY_LOSS_LIMIT_CENTS", 500)
+    monkeypatch.setattr(cb_mod.config, "RISK_SCOPE", "sleeve")
+    monkeypatch.setattr(cb_mod.config, "MAX_DRAWDOWN_PCT", 0.50)
+
+    def _noop_create_task(coro):
+        coro.close()
+        return None
+
+    monkeypatch.setattr(asyncio, "create_task", _noop_create_task)
+
+    bot = _pos("KXNCAAFGAME-26DEC19BSUTEX-BSU", unrl=-12)
+    operator = _pos("KXPRESPERSON-28-JOSS", unrl=-565)
+    start = PortfolioSnapshot(
+        positions=[bot, operator],
+        cash_balance_cents=17_960,
+        portfolio_value_cents=21_822,
+        total_cost_basis_cents=200,
+        total_unrealised_pnl_cents=-577,
+        total_max_payout_cents=200,
+        session_realised_pnl_cents=0,
+        session_total_pnl_cents=0,
+    )
+    cb.set_owned_tickers({"KXNCAAFGAME-26DEC19BSUTEX-BSU"})
+    cb.sync_from_portfolio(start)
+    assert not cb.is_tripped
+    assert "KXNCAAFGAME-26DEC19BSUTEX-BSU" in cb._positions
+    assert "KXPRESPERSON-28-JOSS" not in cb._positions
+
+    later = PortfolioSnapshot(
+        positions=[
+            _pos("KXNCAAFGAME-26DEC19BSUTEX-BSU", unrl=-20),
+            _pos("KXPRESPERSON-28-JOSS", unrl=-565),
+        ],
+        cash_balance_cents=17_067,
+        portfolio_value_cents=21_257,
+        total_cost_basis_cents=200,
+        total_unrealised_pnl_cents=-585,
+        total_max_payout_cents=200,
+        session_realised_pnl_cents=0,
+        session_total_pnl_cents=-565,
+    )
+    cb.sync_from_portfolio(later)
+    assert not cb.is_tripped
+    assert cb._sleeve_session_pnl == -8
+
+
+def test_sleeve_scope_trips_on_bot_session_loss(cb: CircuitBreaker, monkeypatch):
+    monkeypatch.setattr(cb_mod.config, "DAILY_LOSS_LIMIT_CENTS", 500)
+    monkeypatch.setattr(cb_mod.config, "RISK_SCOPE", "sleeve")
+    monkeypatch.setattr(cb_mod.config, "MAX_DRAWDOWN_PCT", 0.50)
+
+    def _noop_create_task(coro):
+        coro.close()
+        return None
+
+    monkeypatch.setattr(asyncio, "create_task", _noop_create_task)
+
+    start = PortfolioSnapshot(
+        positions=[_pos("BOT", unrl=0)],
+        cash_balance_cents=20_000,
+        portfolio_value_cents=20_100,
+        total_cost_basis_cents=100,
+        total_unrealised_pnl_cents=0,
+        total_max_payout_cents=100,
+        session_realised_pnl_cents=0,
+        session_total_pnl_cents=0,
+    )
+    cb.set_owned_tickers({"BOT"})
+    cb.sync_from_portfolio(start)
+    assert not cb.is_tripped
+
+    bleed = PortfolioSnapshot(
+        positions=[_pos("BOT", unrl=-600)],
+        cash_balance_cents=20_000,
+        portfolio_value_cents=19_500,
+        total_cost_basis_cents=100,
+        total_unrealised_pnl_cents=-600,
+        total_max_payout_cents=100,
+        session_realised_pnl_cents=0,
+        session_total_pnl_cents=-600,
+    )
+    cb.sync_from_portfolio(bleed)
+    assert cb.is_tripped

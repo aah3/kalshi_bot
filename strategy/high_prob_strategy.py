@@ -232,6 +232,42 @@ class HighProbStrategy(BaseStrategy):
         if ticker not in self._positions:
             self._positions[ticker] = HighProbPosition(ticker=ticker)
 
+    def restore_open_position(
+        self,
+        ticker: str,
+        *,
+        entry_price_cents: int,
+        entry_stake_cents: int,
+    ) -> HighProbPosition:
+        """Rehydrate a blotter leftover so it occupies the concurrent slot."""
+        existing = self._positions.get(ticker)
+        if existing is not None and existing.state not in (
+            PositionState.SCANNING,
+            PositionState.CLOSED,
+        ):
+            return existing
+
+        self._watch_tickers.add(ticker)
+        pos = HighProbPosition(ticker=ticker)
+        pos.entry_price_cents = int(entry_price_cents)
+        pos.entry_stake_cents = int(entry_stake_cents)
+        pos.take_profit_price = self._resolve_take_profit_price(
+            pos.entry_price_cents, pos.entry_vig_cents,
+        )
+        pos.stop_loss_trigger = self._resolve_stop_loss_trigger(pos.entry_price_cents)
+        pos.state = PositionState.ENTERED
+        self._positions[ticker] = pos
+        logger.info(
+            "HighProb: restored open position from blotter",
+            ticker=ticker,
+            entry_price_cents=pos.entry_price_cents,
+            entry_stake_cents=pos.entry_stake_cents,
+            take_profit_price=pos.take_profit_price,
+            stop_loss_trigger=pos.stop_loss_trigger,
+            strategy=self.name,
+        )
+        return pos
+
     def remove_watch_ticker(self, ticker: str) -> bool:
         """Drop a flat watch entry (SCANNING / CLOSED only)."""
         pos = self._positions.get(ticker)

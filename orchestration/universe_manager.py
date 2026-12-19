@@ -83,7 +83,17 @@ class UniverseManager:
             else:
                 droppable.append(ticker)
 
+        # Leftover blotter inventory that is not on the current watchlist
+        # still occupies the sleeve — seed it so WS ticks / hedge-stop can fire.
+        for ticker in self._blotter_open_tickers():
+            if ticker in self.watching or ticker in protected:
+                continue
+            protected.append(ticker)
+
         added = [t for t in desired if t not in self.watching]
+        for ticker in protected:
+            if ticker not in self.watching and ticker not in added:
+                added.append(ticker)
         dropped: list[str] = []
         retained_extra: list[str] = []
         for ticker in droppable:
@@ -204,6 +214,19 @@ class UniverseManager:
                 pass
             await self.refresh_once()
 
+    def _blotter_open_tickers(self) -> set[str]:
+        tickers: set[str] = set()
+        if self.blotter is None:
+            return tickers
+        try:
+            for row in self.blotter.open_positions_summary():
+                t = row.get("ticker")
+                if t:
+                    tickers.add(str(t))
+        except Exception:
+            pass
+        return tickers
+
     def _is_protected(self, ticker: str) -> bool:
         open_order_tickers: set[str] = set()
         if self.execution is not None:
@@ -214,21 +237,11 @@ class UniverseManager:
                 if t:
                     open_order_tickers.add(t)
 
-        blotter_tickers: set[str] = set()
-        if self.blotter is not None:
-            try:
-                for row in self.blotter.open_positions_summary():
-                    t = row.get("ticker")
-                    if t:
-                        blotter_tickers.add(t)
-            except Exception:
-                pass
-
         return ticker_is_protected(
             self.strategy,
             ticker,
             open_order_tickers=open_order_tickers,
-            blotter_open_tickers=blotter_tickers,
+            blotter_open_tickers=self._blotter_open_tickers(),
         )
 
     def _drop_reason(

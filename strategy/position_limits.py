@@ -16,6 +16,7 @@ def count_open_positions(
     strategy: BaseStrategy,
     *,
     exclude_ticker: str | None = None,
+    extra_tickers: set[str] | None = None,
 ) -> int:
     """
     Positions that reserve capital or have a live/pending order.
@@ -23,7 +24,11 @@ def count_open_positions(
     Does not count green_up SCANNING (watching only) or closed states.
     ``exclude_ticker`` omits one market (used before submitting a new entry
     that already moved to WATCHING in ``evaluate()``).
+    ``extra_tickers`` unions leftover blotter / pending tickers that are not
+    yet in ``strategy._positions`` (restart leftover occupying the slot).
     """
+    counted: set[str] = set()
+
     if isinstance(strategy, GreenUpStrategy):
         open_states = {
             GUState.WATCHING,
@@ -31,37 +36,44 @@ def count_open_positions(
             GUState.HEDGING,
             GUState.STOPPING,
         }
-        return sum(
-            1
+        counted.update(
+            ticker
             for ticker, p in strategy._positions.items()
             if ticker != exclude_ticker and p.state in open_states
         )
 
-    if isinstance(strategy, HighProbStrategy):
+    elif isinstance(strategy, HighProbStrategy):
         open_states = {
             HPState.WATCHING,
             HPState.ENTERED,
             HPState.EXIT_PENDING,
         }
-        return sum(
-            1
+        counted.update(
+            ticker
             for ticker, p in strategy._positions.items()
             if ticker != exclude_ticker and p.state in open_states
         )
 
-    if isinstance(strategy, MeanReversionStrategy):
+    elif isinstance(strategy, MeanReversionStrategy):
         open_states = {
             MRState.WATCHING,
             MRState.ENTERED,
             MRState.EXIT_PENDING,
         }
-        return sum(
-            1
+        counted.update(
+            ticker
             for ticker, p in strategy._positions.items()
             if ticker != exclude_ticker and p.state in open_states
         )
 
-    return 0
+    if extra_tickers:
+        counted.update(
+            ticker
+            for ticker in extra_tickers
+            if ticker and ticker != exclude_ticker
+        )
+
+    return len(counted)
 
 
 def ticker_is_protected(

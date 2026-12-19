@@ -5,7 +5,9 @@ Hard risk guardrails that sit between the strategy engine and execution.
 
 Three independent checks — ANY breach triggers the kill switch:
     1. Real-time drawdown:     rolling peak-to-trough > MAX_DRAWDOWN_PCT
-    2. Daily loss limit:       cumulative P&L today < -DAILY_LOSS_LIMIT_CENTS
+                               (always whole-account)
+    2. Daily / session loss:   P&L < -DAILY_LOSS_LIMIT_CENTS
+                               (RISK_SCOPE=sleeve → blotter-owned tickers only)
     3. Sector concentration:   any single sector > MAX_SECTOR_CONCENTRATION of portfolio
     4. Position count:         open positions >= MAX_OPEN_POSITIONS
     5. Single position size:   proposed trade > MAX_POSITION_CENTS
@@ -72,6 +74,11 @@ class CircuitBreaker:
         self._day_start_epoch  = self._today_epoch()
         self._session_start_equity: int | None = None  # set on first portfolio sync
         self._last_portfolio_equity: int | None = None  # from last sync_from_portfolio
+        # Sleeve session-loss: blotter-owned tickers only. Whole-account marks
+        # (operator politics / leftovers) must not trip the $5 micro-pilot.
+        self._owned_tickers: frozenset[str] | None = None
+        self._sleeve_start_unrl: int | None = None
+        self._sleeve_session_pnl: int | None = None
 
         # Position state
         self._positions: dict[str, Position] = {}   # ticker -> Position
@@ -161,17 +168,29 @@ class CircuitBreaker:
         )
         self._sector_exposure[sector] += size_cents
 
+    def set_owned_tickers(self, tickers: set[str] | frozenset[str] | None) -> None:
+        """Restrict sleeve session-loss to these blotter/strategy tickers."""
+        if tickers is None:
+            self._owned_tickers = None
+            return
+        self._owned_tickers = frozenset(str(t) for t in tickers if t)
+
     def sync_from_portfolio(self, snapshot: "PortfolioSnapshot") -> None:
         """
         Reconcile breaker state from an exchange-backed portfolio snapshot.
 
         Used by the background risk sync loop so drawdown and daily loss limits
         reflect real account equity, not fill-only approximations.
+
+        When ``config.RISK_SCOPE == "sleeve"``, session/daily loss uses only
+        blotter-owned tickers (set via ``set_owned_tickers``). Peak-to-trough
+        drawdown stays whole-account as a catastrophe ceiling.
         """
         from discovery.market_registry import get_market
 
+        scoped = self._scoped_snapshot_positions(snapshot)
         old_tickers = set(self._positions)
-        new_tickers = {p.ticker for p in snapshot.positions}
+        new_tickers = {p.ticker for p in scoped}
 
         for ticker in old_tickers - new_tickers:
             pos = self._positions[ticker]
@@ -180,7 +199,7 @@ class CircuitBreaker:
         self._positions.clear()
         self._sector_exposure.clear()
 
-        for p in snapshot.positions:
+        for p in scoped:
             market = get_market(p.ticker)
             sector = market.category if market else "unknown"
             mark = p.mark_price or p.avg_entry_price
@@ -206,6 +225,7 @@ class CircuitBreaker:
             self._session_start_equity = equity - session_total
 
         self._last_portfolio_equity = equity
+        self._refresh_sleeve_session_pnl(scoped)
         self._check_drawdown()
 
     def record_close(self, ticker: str, exit_price: int) -> None:
@@ -240,6 +260,13 @@ class CircuitBreaker:
         logger.warning("Circuit breaker manually reset")
         self.is_tripped = False
 
+    def set_owned_tickers(self, tickers: set[str] | frozenset[str] | None) -> None:
+        """Restrict sleeve session-loss to these blotter/strategy tickers."""
+        if tickers is None:
+            self._owned_tickers = None
+            return
+        self._owned_tickers = frozenset(str(t) for t in tickers if t)
+
     # ── Private ──────────────────────────────────────────────────────────────
 
     @staticmethod
@@ -268,6 +295,40 @@ class CircuitBreaker:
             p.unrealised_pnl for p in self._positions.values()
         )
 
+    @staticmethod
+    def _risk_scope() -> str:
+        scope = str(getattr(config, "RISK_SCOPE", "account") or "account").strip().lower()
+        return scope if scope in ("sleeve", "account") else "account"
+
+    def _scoped_snapshot_positions(self, snapshot: "PortfolioSnapshot") -> list:
+        """Positions that count for sleeve risk (all of them in account scope)."""
+        positions = list(snapshot.positions)
+        if self._risk_scope() != "sleeve":
+            return positions
+        owned = self._owned_tickers if self._owned_tickers is not None else frozenset()
+        return [p for p in positions if p.ticker in owned]
+
+    def _refresh_sleeve_session_pnl(self, scoped_positions: list) -> None:
+        sleeve_unrl = sum(int(getattr(p, "unrealised_pnl", 0) or 0) for p in scoped_positions)
+        if self._sleeve_start_unrl is None:
+            self._sleeve_start_unrl = sleeve_unrl
+        self._sleeve_session_pnl = (
+            sleeve_unrl - self._sleeve_start_unrl
+        ) + self._daily_pnl
+
+    def _session_pnl(self, account_equity: int) -> int | None:
+        if self._risk_scope() == "sleeve":
+            if self._sleeve_start_unrl is None:
+                return None
+            sleeve_unrl = sum(int(p.unrealised_pnl or 0) for p in self._positions.values())
+            self._sleeve_session_pnl = (
+                sleeve_unrl - self._sleeve_start_unrl
+            ) + self._daily_pnl
+            return self._sleeve_session_pnl
+        if self._session_start_equity is None:
+            return None
+        return account_equity - self._session_start_equity
+
     def _check_drawdown(self) -> None:
         equity = (
             self._last_portfolio_equity
@@ -277,6 +338,7 @@ class CircuitBreaker:
         if equity > self._peak_equity:
             self._peak_equity = equity
 
+        # Peak-to-trough is always whole-account (catastrophe ceiling).
         if self._peak_equity > 0:
             drawdown = (self._peak_equity - equity) / self._peak_equity
             if drawdown > config.MAX_DRAWDOWN_PCT:
@@ -285,18 +347,19 @@ class CircuitBreaker:
                     drawdown=round(drawdown, 4),
                     peak_equity=self._peak_equity,
                     current_equity=equity,
+                    risk_scope="account",
                 )
                 return
 
-        if self._session_start_equity is not None:
-            session_pnl = equity - self._session_start_equity
-            if session_pnl < -config.DAILY_LOSS_LIMIT_CENTS:
-                self._trip(
-                    reason="session loss limit exceeded",
-                    session_pnl=session_pnl,
-                    limit=-config.DAILY_LOSS_LIMIT_CENTS,
-                )
-                return
+        session_pnl = self._session_pnl(equity)
+        if session_pnl is not None and session_pnl < -config.DAILY_LOSS_LIMIT_CENTS:
+            self._trip(
+                reason="session loss limit exceeded",
+                session_pnl=session_pnl,
+                limit=-config.DAILY_LOSS_LIMIT_CENTS,
+                risk_scope=self._risk_scope(),
+            )
+            return
 
         self._refresh_daily_pnl()
         if self._daily_pnl < -config.DAILY_LOSS_LIMIT_CENTS:
@@ -304,6 +367,7 @@ class CircuitBreaker:
                 reason="daily loss limit exceeded",
                 daily_pnl=self._daily_pnl,
                 limit=-config.DAILY_LOSS_LIMIT_CENTS,
+                risk_scope=self._risk_scope(),
             )
 
     def _trip(self, reason: str, **fields) -> None:

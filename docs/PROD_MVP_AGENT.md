@@ -35,13 +35,17 @@ Fixed to this scope until the operator explicitly asks otherwise:
   acts on its own blotter-tracked legs
 - Never `Stop-Process` the bot on Windows — shutdown is cooperative
   (SIGINT / `--max-runtime-minutes`), which cancels resting orders only
-- The circuit breaker's Session P&L is the **whole account** equity change,
-  not just the bot's own legs (`PortfolioMonitor.session_total_pnl_cents`) —
-  do not narrow this to bot-only P&L
+- Circuit-breaker **session / daily loss** is the **blotter sleeve**
+  (`risk.scope: sleeve`) — operator politics / ANTREV marks must not halt
+  the $1 micro-pilot. **Drawdown %** stays whole-account as a catastrophe
+  ceiling (`max_drawdown_pct: 0.50`). Soaks 4–5 died on whole-account $5
+  session loss; do not revert `scope` to `account` without operator sign-off.
+- Leftover blotter parents (e.g. T-0039) occupy `max_concurrent_positions`
+  and are rehydrated into strategy state on startup. Do not flatten them.
 - Do not re-register Task Scheduler autostart unless the operator explicitly
   asks for an unattended overnight soak
 
-## Status (as of 2026-09-17)
+## Status (as of 2026-12-19)
 
 - Three attended $1 sessions plus one ~4.5h always-on run completed; hedge
   proven (T-0002, T-0005), leftover-parent settlements work (T-0004)
@@ -57,11 +61,12 @@ Fixed to this scope until the operator explicitly asks otherwise:
 
 ## Next steps (do not reorder without operator sign-off)
 
-1. Attended 90-minute $1 session — first live validation of the stop-fill
-   fix; requires explicit prod approval
-2. Always-on overnight $1 soak — only if the operator asks for it; requires
-   re-registering Task Scheduler autostart
-3. Raise size — only after that soak, and only if the operator asks
+1. Run `green_up` prod with `risk.scope: sleeve` so operator marks cannot
+   halt the $1 sleeve (soaks 4–5 root cause).
+2. Second live bot: `config/instances/hp_sports_favorites.prod.yaml` — same
+   $1 / 1 concurrent / $5 sleeve-loss caps, isolated DB. Start only after
+   green_up stays up through a session on sleeve risk.
+3. Raise size — only if the operator asks after both sleeves run clean.
 
 See `/cursor/stores/bc-84d340da-a959-468a-93ab-e9d74ac961ee/docs/prod-mvp-next-steps.md`
 in the project agent store for the fuller running log of what has already

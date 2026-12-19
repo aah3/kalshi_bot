@@ -755,6 +755,59 @@ class GreenUpStrategy(BaseStrategy):
             self._positions[ticker] = GreenUpPosition(ticker=ticker)
             logger.info("GreenUp: watching ticker", ticker=ticker, strategy=self.name)
 
+    def restore_open_position(
+        self,
+        ticker: str,
+        *,
+        entry_price_cents: int,
+        entry_stake_cents: int,
+        entry_contracts: int,
+        hedged: bool = False,
+        hedge_price_cents: int = 0,
+        hedge_stake_cents: int = 0,
+    ) -> GreenUpPosition:
+        """Rehydrate a blotter leftover so it occupies the concurrent slot.
+
+        Open leftovers become ENTERED (hedge/stop can fire). Hedged leftovers
+        become HEDGED and stay protected until settlement.
+        """
+        existing = self._positions.get(ticker)
+        if existing is not None and existing.state not in (
+            PositionState.SCANNING,
+            PositionState.CLOSED,
+            PositionState.STOPPED,
+        ):
+            return existing
+
+        pos = GreenUpPosition(ticker=ticker)
+        pos.entry_price_cents = int(entry_price_cents)
+        pos.entry_stake_cents = int(entry_stake_cents)
+        pos.entry_contracts = int(entry_contracts)
+        pos.hedge_trigger_price = self.hedge_trigger_for_entry(pos.entry_price_cents)
+        pos.stop_loss_trigger_price = stop_loss_trigger_price(
+            pos.entry_price_cents, self._stop_loss_cents
+        )
+        if hedged:
+            pos.hedge_price_cents = int(hedge_price_cents)
+            pos.hedge_stake_cents = int(hedge_stake_cents)
+            pos.state = PositionState.HEDGED
+            pos.cycles_completed = max(1, pos.cycles_completed)
+        else:
+            pos.state = PositionState.ENTERED
+        self._positions[ticker] = pos
+        logger.info(
+            "GreenUp: restored open position from blotter",
+            ticker=ticker,
+            state=pos.state.value,
+            entry_price_cents=pos.entry_price_cents,
+            entry_stake_cents=pos.entry_stake_cents,
+            entry_contracts=pos.entry_contracts,
+            hedge_trigger_price=pos.hedge_trigger_price,
+            stop_loss_trigger_price=pos.stop_loss_trigger_price,
+            strategy=self.name,
+        )
+        return pos
+
     def remove_watch_ticker(self, ticker: str) -> bool:
         """
         Drop a flat watch entry (SCANNING / STOPPED / CLOSED only).
