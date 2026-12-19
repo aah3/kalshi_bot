@@ -2064,6 +2064,10 @@ async def main(args: argparse.Namespace | None = None) -> None:
             refresh_seconds=instance.universe.refresh_seconds,
             db_path=config.DB_PATH,
             log_file=config.LOG_FILE,
+            max_drawdown_pct=config.MAX_DRAWDOWN_PCT,
+            daily_loss_limit_cents=config.DAILY_LOSS_LIMIT_CENTS,
+            max_position_cents=config.MAX_POSITION_CENTS,
+            max_concurrent_positions=config.MAX_CONCURRENT_POSITIONS,
         )
 
     if args.quiet or not config.LOG_CONSOLE:
