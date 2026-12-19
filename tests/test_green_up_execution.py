@@ -47,6 +47,7 @@ from strategy.execution_price import (
     resolve_yes_sell,
     resolve_yes_sell_exit,
 )
+import strategy.green_up_strategy as gu_mod
 from strategy.green_up_strategy import (
     GreenUpPosition,
     GreenUpStrategy,
@@ -1298,9 +1299,15 @@ def test_escalated_gtc_reprice_burst_sends_only_one_ioc():
     pos.stop_order_id = "gtc-stop-1"
     pos.stop_limit_price = 3
     pos.stop_is_ioc = False
-    pos.stop_armed_at = time.monotonic() - (cfg.STOP_LOSS_ESCALATE_SECONDS + 10)
+    # Use the config object the strategy actually reads (conftest may have
+    # rebound away from this module's stub) and a floor bid so escalate is
+    # deterministic even when STOP_LOSS_ESCALATE_SECONDS differs.
+    escalate_after = float(
+        getattr(gu_mod.config, "STOP_LOSS_ESCALATE_SECONDS", 120.0) or 0
+    )
+    pos.stop_armed_at = time.monotonic() - (max(escalate_after, 1.0) + 30)
 
-    signals = [strat.evaluate(_tick(3, 4, ticker)) for _ in range(9)]
+    signals = [strat.evaluate(_tick(1, 4, ticker)) for _ in range(9)]
     sent = [s for s in signals if s is not None]
 
     assert len(sent) == 1
