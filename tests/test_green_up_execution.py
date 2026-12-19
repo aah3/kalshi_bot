@@ -306,6 +306,7 @@ def test_stop_loss_fires_when_bid_drops_enough():
     assert sig.meta.get("phase") == "stop_loss"
     assert sig.meta.get("action") == "sell"
     assert sig.meta.get("time_in_force") == "gtc"
+    assert sig.meta.get("post_only") is False
     assert sig.limit_price == 14
     assert sig.size_cents == 14
     assert strat.get_position("T5").state == PositionState.STOPPING
@@ -407,6 +408,7 @@ def test_passive_exit_stop_crosses_spread_to_bid():
     assert sig.meta.get("phase") == "stop_loss"
     assert sig.meta.get("action") == "sell"
     assert sig.meta.get("time_in_force") == "gtc"
+    assert sig.meta.get("post_only") is False
     # Crosses to the bid (14), NOT resting at the ask (15).
     assert sig.limit_price == 14
 
@@ -1332,3 +1334,95 @@ def test_ioc_stop_retries_after_rollback():
     assert second is not None
     assert second.meta.get("order_type") == "market"
     assert pos.stop_is_ioc is True
+
+
+def _entered_gtc_stop(ticker: str = "T-GTC") -> tuple[GreenUpStrategy, GreenUpPosition]:
+    """ENTERED underdog ready to flatten with a cross-spread GTC (not floor)."""
+    strat = GreenUpStrategy(
+        stop_loss_cents=12,
+        exit_price_mode=EntryPriceMode.CROSS_SPREAD,
+    )
+    strat.add_watch_ticker(ticker)
+    pos = strat.get_position(ticker)
+    pos.state = PositionState.ENTERED
+    pos.entry_price_cents = 26
+    pos.entry_stake_cents = 26
+    pos.entry_contracts = 1
+    pos.stop_loss_trigger_price = stop_loss_trigger_price(26, 12)  # 14
+    return strat, pos
+
+
+def test_gtc_stop_ws_burst_sends_only_one_order():
+    """TIE/BSU: STOPPING without order_id must not stack GTC sell-YES."""
+    strat, pos = _entered_gtc_stop()
+    tick = _tick(14, 15, "T-GTC")
+
+    signals = [strat.evaluate(tick) for _ in range(9)]
+    sent = [s for s in signals if s is not None]
+
+    assert len(sent) == 1
+    assert sent[0].meta.get("order_type") == "limit"
+    assert sent[0].meta.get("time_in_force") == "gtc"
+    assert sent[0].meta.get("post_only") is False
+    assert sent[0].limit_price == 14
+    assert pos.state == PositionState.STOPPING
+    assert pos.stop_submit_latched is True
+    assert pos.stop_is_ioc is False
+    assert pos.stop_order_id == ""
+
+
+def test_async_on_tick_gtc_burst_sends_only_one_order():
+    """WS tasks evaluating a GTC stop before register must serialize to one emit."""
+    strat, pos = _entered_gtc_stop()
+    tick = _tick(14, 15, "T-GTC")
+    results: list = []
+
+    async def fake_on_tick() -> None:
+        results.append(strat.evaluate(tick))
+        await asyncio.sleep(0)
+
+    async def burst() -> None:
+        await asyncio.gather(*[fake_on_tick() for _ in range(9)])
+
+    asyncio.run(burst())
+    sent = [s for s in results if s is not None]
+    assert len(sent) == 1
+    assert sent[0].meta.get("time_in_force") == "gtc"
+    assert pos.stop_submit_latched is True
+
+
+def test_gtc_stop_rollback_backs_off_before_rearm():
+    """Rejected GTC stop must not re-fire on the next tick (post-only storm)."""
+    strat, pos = _entered_gtc_stop()
+    tick = _tick(14, 15, "T-GTC")
+    first = strat.evaluate(tick)
+    assert first is not None
+
+    strat.rollback_stop("T-GTC")
+    assert pos.state == PositionState.ENTERED
+    assert pos.stop_submit_latched is False
+    assert pos.stop_retry_at > 0
+
+    assert strat.evaluate(tick) is None
+
+    pos.stop_retry_at = 0.0
+    second = strat.evaluate(tick)
+    assert second is not None
+    assert second.meta.get("time_in_force") == "gtc"
+    assert second.meta.get("post_only") is False
+
+
+def test_gtc_reprice_burst_sends_only_one_replace():
+    """Resting GTC stop + moving bid: one cancel/replace while submit is in flight."""
+    strat, pos = _entered_gtc_stop()
+    pos.state = PositionState.STOPPING
+    pos.stop_order_id = "gtc-stop-live"
+    pos.stop_limit_price = 14
+    pos.stop_is_ioc = False
+
+    signals = [strat.evaluate(_tick(bid, bid + 1, "T-GTC")) for bid in (13, 12, 11, 10)]
+    sent = [s for s in signals if s is not None]
+    assert len(sent) == 1
+    assert sent[0].meta.get("cancel_order_id") == "gtc-stop-live"
+    assert sent[0].meta.get("post_only") is False
+    assert pos.stop_submit_latched is True

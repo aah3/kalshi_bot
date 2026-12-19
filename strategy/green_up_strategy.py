@@ -124,6 +124,10 @@ DEFAULT_PARTIAL_HEDGE_FRACTION: float = 0.50  # PARTIAL mode: hedge 50% of full-
 # Consecutive cancel/replace failures against a resting stop before we treat the
 # order as gone (already filled or cancelled on the venue) and stop spinning.
 MAX_STOP_CANCEL_FAILURES: int          = 3
+# After a rejected GTC stop submit, wait before re-arming. Immediate retry is
+# the TIE 747 / BSU ~6k ``post only cross`` storm (Soak 4 T-0038, Soak 6).
+STOP_SUBMIT_RETRY_BASE_SECONDS: float  = 2.0
+STOP_SUBMIT_RETRY_MAX_SECONDS: float   = 16.0
 # Throttle repeated time-gate suppression logs (one line per ticker per interval).
 STOP_GATE_LOG_INTERVAL_S: float       = 60.0
 # Escalate protective stop to IOC market when bid is at or below this (cents).
@@ -249,6 +253,11 @@ class GreenUpPosition:
     # Set when an IOC/market flatten is *emitted*, not when the exchange ACKs it.
     # Latch-at-register (PR #7) lost WS bursts: 9 sell-YES market IOC in ~20ms (T-0024).
     stop_is_ioc:       bool = False
+    # Any stop submit (GTC or IOC) claimed at emit. GTC without this latch
+    # re-fired every WS tick while STOPPING with no order_id (TIE/BSU storm).
+    stop_submit_latched: bool = False
+    stop_retry_at:     float = 0.0   # monotonic; GTC reject backoff
+    stop_submit_failures: int = 0
 
     # Hedge leg
     hedge_price_cents: int  = 0   # NO price paid (cents, 1-99)
@@ -523,9 +532,10 @@ class GreenUpStrategy(BaseStrategy):
 
         if pos and pos.state == PositionState.STOPPING:
             if not pos.stop_order_id:
-                if pos.stop_is_ioc:
-                    # IOC already emitted; submit/register has not finished.
-                    # Re-firing here stacked T-0024's 9 market IOC on a WS burst.
+                if pos.stop_is_ioc or pos.stop_submit_latched:
+                    # Stop already emitted; submit/register has not finished.
+                    # Re-firing GTC here stacked TIE 747 / BSU ~6k post-only
+                    # rejects (and T-0024's 9 market IOC on a WS burst).
                     return None
                 best_bid = work_tick.get("best_bid")
                 if (
@@ -535,6 +545,7 @@ class GreenUpStrategy(BaseStrategy):
                 ):
                     pos.state = PositionState.ENTERED
                     pos.stop_armed_at = 0.0
+                    pos.stop_retry_at = 0.0
                     return None
                 stop_sig = self._check_stop_loss(pos, work_tick)
                 if stop_sig:
@@ -881,21 +892,27 @@ class GreenUpStrategy(BaseStrategy):
         t = str(tif or "").lower()
         return order_type == "market" or t in ("ioc", "immediate_or_cancel")
 
-    def _try_latch_ioc_stop(self, pos: GreenUpPosition) -> bool:
-        """Claim the single in-flight IOC flatten. False if already claimed.
+    def _try_latch_stop_submit(self, pos: GreenUpPosition, *, ioc: bool) -> bool:
+        """Claim the single in-flight stop submit. False if already claimed.
 
         Must run at signal *emit* time. ``register_stop_order`` is too late:
         ``on_tick`` awaits submit, and other WS tasks evaluate in that gap.
 
-        Resets ``stop_armed_at`` so the unfilled-IOC retry clock starts at emit,
-        not at the original GTC arm (which is already stale on escalate).
+        For IOC, also sets ``stop_is_ioc`` and resets ``stop_armed_at`` so the
+        unfilled-IOC retry clock starts at emit, not at the original GTC arm.
         """
         with self._stop_ioc_lock:
-            if pos.stop_is_ioc:
+            if pos.stop_submit_latched or pos.stop_is_ioc:
                 return False
-            pos.stop_is_ioc = True
-            pos.stop_armed_at = time.monotonic()
+            pos.stop_submit_latched = True
+            if ioc:
+                pos.stop_is_ioc = True
+                pos.stop_armed_at = time.monotonic()
             return True
+
+    def _try_latch_ioc_stop(self, pos: GreenUpPosition) -> bool:
+        """Claim the single in-flight IOC flatten. False if already claimed."""
+        return self._try_latch_stop_submit(pos, ioc=True)
 
     def _resolve_stop_exit_mode(
         self, pos: GreenUpPosition, best_bid: int | None
@@ -919,6 +936,9 @@ class GreenUpStrategy(BaseStrategy):
             pos.stop_limit_price     = limit_price
             pos.stop_cancel_failures = 0   # fresh order accepted — clear failures
             pos.stop_is_ioc          = ioc
+            pos.stop_submit_latched  = False  # on book; reprice may emit again
+            pos.stop_submit_failures = 0
+            pos.stop_retry_at        = 0.0
 
     def rollback_stop(self, ticker: str) -> None:
         """
@@ -940,6 +960,8 @@ class GreenUpStrategy(BaseStrategy):
         pos = self._positions.get(ticker)
         if pos is None or pos.state != PositionState.STOPPING:
             return
+        was_ioc = pos.stop_is_ioc
+        pos.stop_submit_latched = False
         if pos.stop_order_id:
             pos.stop_cancel_failures += 1
             if pos.stop_cancel_failures < MAX_STOP_CANCEL_FAILURES:
@@ -953,11 +975,27 @@ class GreenUpStrategy(BaseStrategy):
             )
             pos.stop_order_id = ""
             pos.stop_is_ioc   = False
+        elif not was_ioc:
+            pos.stop_submit_failures += 1
+            delay = min(
+                STOP_SUBMIT_RETRY_MAX_SECONDS,
+                STOP_SUBMIT_RETRY_BASE_SECONDS
+                * (2 ** max(pos.stop_submit_failures - 1, 0)),
+            )
+            pos.stop_retry_at = time.monotonic() + delay
+            logger.warning(
+                "GreenUp: stop submit rejected — backing off before re-arm",
+                ticker=ticker,
+                retry_in_s=round(delay, 1),
+                consecutive_failures=pos.stop_submit_failures,
+                strategy=self.name,
+            )
         pos.state                = PositionState.ENTERED
         pos.stop_limit_price     = 0
         pos.stop_cancel_failures = 0
         pos.stop_armed_at        = 0.0
         pos.stop_is_ioc          = False
+        pos.stop_submit_latched  = False
 
     def register_hedge_order(
         self, ticker: str, order_id: str, limit_price: int
@@ -1428,6 +1466,7 @@ class GreenUpStrategy(BaseStrategy):
                         )
                         pos.stop_order_id = ""
                         pos.stop_is_ioc = False
+                        pos.stop_submit_latched = False
                         pos.stop_limit_price = 0
             return None
 
@@ -1452,7 +1491,8 @@ class GreenUpStrategy(BaseStrategy):
         ):
             return None
 
-        if self._exit_is_ioc(order_type, tif) and not self._try_latch_ioc_stop(pos):
+        ioc = self._exit_is_ioc(order_type, tif)
+        if not self._try_latch_stop_submit(pos, ioc=ioc):
             return None
 
         cancel_id = pos.stop_order_id or None
@@ -1477,7 +1517,9 @@ class GreenUpStrategy(BaseStrategy):
         Exits with a GTC limit sell at the bid (cross-spread price, resting order)
         so the stop remains on book until filled — not a fire-and-forget IOC.
         """
-        if pos.stop_is_ioc:
+        if pos.stop_is_ioc or pos.stop_submit_latched:
+            return None
+        if pos.stop_retry_at > 0 and time.monotonic() < pos.stop_retry_at:
             return None
 
         best_bid = tick.get("best_bid")
@@ -1518,7 +1560,8 @@ class GreenUpStrategy(BaseStrategy):
         if sell_price <= 0 or sell_price >= 100:
             return None
 
-        if self._exit_is_ioc(order_type, tif) and not self._try_latch_ioc_stop(pos):
+        ioc = self._exit_is_ioc(order_type, tif)
+        if not self._try_latch_stop_submit(pos, ioc=ioc):
             return None
 
         cancel_id = pos.hedge_order_id or None
@@ -1605,6 +1648,9 @@ class GreenUpStrategy(BaseStrategy):
             "est_net_loss_cents":   net_loss_cents,
             "est_net_loss_usd":     round(net_loss_cents / 100, 2),
             "time_in_trade_s":      round(pos.time_in_trade_s, 1),
+            # Cross-spread GTC stops sell at the bid. post_only would 400
+            # ``post only cross`` and the next tick would stack another GTC.
+            "post_only":            False,
         }
         if cancel_order_id:
             meta["cancel_order_id"] = cancel_order_id
