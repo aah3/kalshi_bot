@@ -1,0 +1,25 @@
+# Demo portfolio — two isolated sports sleeves. Paper keys only.
+# python -m orchestration.supervisor --portfolio config/portfolios/sports.demo.yaml --dry-run
+
+id: sports_demo
+env: demo
+enabled: true
+
+workers:
+  - instance: config/instances/gu_sports_underdog.demo.yaml
+  - instance: config/instances/hp_sports_favorites.demo.yaml
+
+risk:
+  daily_loss_limit_cents: 500
+  max_concurrent_positions: 2
+
+schedule: null
+
+runtime:
+  poll_seconds: 15
+  spawn_stagger_seconds: 3
+  restart: never
+
+persistence:
+  gate_path: kalshi_bot_demo_sports_portfolio.gate.db
+  log_file: kalshi_bot_demo_sports_portfolio.jsonl

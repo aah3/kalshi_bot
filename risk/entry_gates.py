@@ -79,6 +79,12 @@ def check_entry_allowed(
     if phase not in ("entry", "leg_1"):
         return True, ""
 
+    from orchestration.portfolio_gate import check_portfolio_entry
+
+    ok, reason = check_portfolio_entry(ticker)
+    if not ok:
+        return False, reason
+
     if config.BLOCK_ENTRIES_ON_LOW_BALANCE and cash_balance_cents is not None:
         if cash_balance_cents < config.MIN_ACCOUNT_BALANCE_CENTS:
             return False, (

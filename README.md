@@ -94,6 +94,15 @@ python main.py --instance config/instances/gu_sports_underdog.demo.yaml
 
 Details: [docs/STRATEGY_INSTANCE.md](docs/STRATEGY_INSTANCE.md).
 
+To run **several instances at once** (separate processes, shared risk gate, optional schedule windows):
+
+```bash
+python -m orchestration.supervisor --portfolio config/portfolios/sports.demo.yaml --dry-run
+.\scripts\run_portfolio_prod.ps1 -DurationMinutes 1020
+```
+
+One process is still one strategy. The supervisor launches N workers, staggers startup, and pauses **new entries** if portfolio concurrent or booked session loss hits the YAML caps. Shutdown cancels resting orders only; it does not flatten and it does not auto-restart workers.
+
 ### End-to-end workflow
 
 ```mermaid
