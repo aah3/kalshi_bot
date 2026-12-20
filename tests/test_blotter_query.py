@@ -143,6 +143,77 @@ def test_close_leg_stop_loss_marks_leg_and_parent_stopped(blotter):
     assert strategy_pnl["green_up_full_green_market"]["trade_count"] == 1
 
 
+def test_close_trade_skips_when_leftover_open_leg_remains(blotter):
+    """Stopping one add must not bury leftover inventory (Soak 6 T-0039 / L-0047)."""
+    tid = blotter.open_trade(ticker="T-LEFTOVER", strategy="green_up_full_green_market")
+    leftover_id = blotter.record_fill(
+        parent_trade_id=tid,
+        order_id="leftover",
+        side="yes",
+        entry_price=12,
+        contracts=1,
+        trade_type="entry",
+    )
+    add_id = blotter.record_fill(
+        parent_trade_id=tid,
+        order_id="add",
+        side="yes",
+        entry_price=13,
+        contracts=1,
+        trade_type="entry",
+    )
+    blotter.close_leg(add_id, exit_price=3, close_type="stop_loss")
+    blotter.close_trade(tid, notes="stopped")
+
+    parent = blotter.get_trade(tid)
+    assert parent.status == "open"
+    leftover = blotter.get_leg(leftover_id)
+    assert leftover.status == "open"
+    assert leftover.contracts == 1
+
+    live = blotter.live_inventory_summary()
+    assert any(p["trade_id"] == tid for p in live)
+    assert any(p["trade_id"] == tid for p in blotter.open_positions_summary())
+
+
+def test_live_inventory_includes_stopped_parent_leftover(blotter):
+    """Force a stopped parent with leftover inventory — restore/settlement must see it."""
+    tid = blotter.open_trade(ticker="T-STOPPED-LEFT", strategy="green_up_full_green_market")
+    blotter.record_fill(
+        parent_trade_id=tid,
+        order_id="left",
+        side="yes",
+        entry_price=12,
+        contracts=1,
+        trade_type="entry",
+    )
+    with blotter._conn() as conn:
+        conn.execute(
+            "UPDATE parent_trades SET status = ? WHERE trade_id = ?",
+            ("stopped", tid),
+        )
+
+    assert blotter.open_positions_summary() == []
+    live = blotter.live_inventory_summary()
+    assert len(live) == 1
+    assert live[0]["trade_id"] == tid
+    assert live[0]["ticker"] == "T-STOPPED-LEFT"
+    assert live[0]["status"] == "stopped"
+
+
+def test_live_inventory_skips_zero_contract_stub(blotter):
+    tid = blotter.open_trade(ticker="T-ZERO", strategy="green_up_full_green_market")
+    blotter.record_fill(
+        parent_trade_id=tid,
+        order_id="zero",
+        side="yes",
+        entry_price=40,
+        contracts=0,
+        trade_type="entry",
+    )
+    assert blotter.live_inventory_summary() == []
+
+
 def test_close_leg_settlement_still_takes_priority_over_stopped(blotter):
     """If a stopped leg's market later settles, settlement status must win."""
     tid = blotter.open_trade(ticker="T-STOP-SETTLE", strategy="green_up_full_green_market")

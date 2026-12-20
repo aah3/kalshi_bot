@@ -639,11 +639,21 @@ def _known_order_ids() -> set[str]:
     return ids
 
 
+def _live_inventory_rows() -> list[dict]:
+    """Parents with live contract inventory, including stopped leftovers."""
+    if not _blotter:
+        return []
+    getter = getattr(_blotter, "live_inventory_summary", None)
+    if callable(getter):
+        return getter()
+    return _blotter.open_positions_summary()
+
+
 def _restore_active_trades_from_blotter() -> None:
-    """Map open blotter parent trades back to in-memory ticker → trade_id."""
+    """Map live blotter inventory back to in-memory ticker → trade_id."""
     if not _blotter:
         return
-    for row in _blotter.open_positions_summary():
+    for row in _live_inventory_rows():
         ticker = row.get("ticker")
         trade_id = row.get("trade_id")
         if ticker and trade_id:
@@ -653,16 +663,16 @@ def _restore_active_trades_from_blotter() -> None:
 def _reservation_tickers() -> set[str]:
     """Tickers that occupy the working concurrent slot besides strategy state.
 
-    Open / partially-hedged blotter leftovers (e.g. T-0039) plus in-flight
-    submits. Hedged parents have locked P&L and do not consume the slot.
+    Open / partially-hedged blotter leftovers plus in-flight submits. Stopped
+    or closed parents that still have leftover open legs (T-0039 / L-0047)
+    occupy the slot too. Hedged parents have locked P&L and do not.
     """
     reserved: set[str] = set()
-    if _blotter:
-        for row in _blotter.open_positions_summary():
-            ticker = row.get("ticker")
-            status = str(row.get("status") or "").lower()
-            if ticker and status in ("open", "partially_hedged"):
-                reserved.add(str(ticker))
+    for row in _live_inventory_rows():
+        ticker = row.get("ticker")
+        status = str(row.get("status") or "").lower()
+        if ticker and status != "hedged":
+            reserved.add(str(ticker))
     for ctx in _pending_orders.values():
         ticker = ctx.get("ticker")
         if ticker:
@@ -683,7 +693,7 @@ def _restore_strategy_positions_from_blotter() -> list[str]:
     from strategy.high_prob_strategy import HighProbStrategy
 
     seeded: list[str] = []
-    for row in _blotter.open_positions_summary():
+    for row in _live_inventory_rows():
         ticker = row.get("ticker")
         trade_id = row.get("trade_id")
         status = str(row.get("status") or "").lower()
@@ -1110,9 +1120,45 @@ def on_fill_received(fill: dict[str, Any]) -> None:
                         notes=pos.state.value,
                     )
             elif pos and pos.state == PositionState.STOPPED:
-                trade_id = _active_trades.pop(ticker, None)
+                trade_id = _active_trades.get(ticker)
                 if trade_id:
-                    _blotter.close_trade(trade_id, notes=pos.state.value)
+                    leftover = [
+                        leg for leg in _blotter.query_legs(
+                            parent_trade_id=trade_id, status="open"
+                        )
+                        if int(getattr(leg, "contracts", 0) or 0) > 0
+                        and str(getattr(leg, "trade_type", "")).lower()
+                        in ("entry", "leg_1")
+                    ]
+                    if leftover:
+                        # Stop closed one add; leftover inventory stays in the
+                        # slot so a new ticker cannot enter (Soak 6 T-0039).
+                        entry_price = int(getattr(leftover[0], "entry_price", 0) or 0)
+                        entry_contracts = sum(
+                            int(getattr(leg, "contracts", 0) or 0) for leg in leftover
+                        )
+                        entry_stake = sum(
+                            int(getattr(leg, "entry_price", 0) or 0)
+                            * int(getattr(leg, "contracts", 0) or 0)
+                            for leg in leftover
+                        )
+                        pos = _strategy.restore_open_position(
+                            ticker,
+                            entry_price_cents=entry_price,
+                            entry_stake_cents=entry_stake,
+                            entry_contracts=entry_contracts,
+                        )
+                        logger.warning(
+                            "Blotter: stop fill left leftover inventory — keeping slot",
+                            trade_id=trade_id,
+                            ticker=ticker,
+                            leftover_legs=[getattr(leg, "leg_id", "") for leg in leftover],
+                            leftover_contracts=entry_contracts,
+                            state=pos.state.value,
+                        )
+                    else:
+                        _active_trades.pop(ticker, None)
+                        _blotter.close_trade(trade_id, notes=pos.state.value)
 
         if isinstance(_strategy, HighProbStrategy):
             pos = _strategy.get_position(ticker)
@@ -1167,7 +1213,7 @@ def _collect_owned_tickers() -> set[str]:
     """Tickers the bot owns (blotter open/hedged + in-memory strategy + pending)."""
     owned: set[str] = set()
     if _blotter:
-        for row in _blotter.open_positions_summary():
+        for row in _live_inventory_rows():
             ticker = row.get("ticker")
             if ticker:
                 owned.add(str(ticker))
@@ -2672,7 +2718,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
     logger.info("Startup metrics snapshot", **metrics)
 
     # Resume open positions from previous session (state restored before WS connect)
-    open_pos = _blotter.open_positions_summary()
+    open_pos = _live_inventory_rows()
     if open_pos:
         logger.info(
             f"Resuming with {len(open_pos)} open positions from previous session",
