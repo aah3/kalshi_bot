@@ -262,8 +262,11 @@ def _track_submitted_order(
 def _log_concurrent_skip(ticker: str, open_count: int) -> None:
     """Log max-concurrent skips at most once per ticker per interval."""
     now = time.monotonic()
-    last = _concurrent_skip_log_at.get(ticker, 0.0)
-    if now - last < _CONCURRENT_SKIP_LOG_INTERVAL_S:
+    last = _concurrent_skip_log_at.get(ticker)
+    # Missing key means never logged. Defaulting to 0.0 falsely throttles
+    # for the first interval after process start (Linux CI / fresh hosts
+    # have monotonic() under 60s).
+    if last is not None and now - last < _CONCURRENT_SKIP_LOG_INTERVAL_S:
         return
     _concurrent_skip_log_at[ticker] = now
     logger.info(

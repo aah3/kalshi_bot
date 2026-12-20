@@ -864,8 +864,8 @@ class GreenUpStrategy(BaseStrategy):
     def _log_stop_gate_suppressed(self, ticker: str, reason: str) -> None:
         """Log time-gate suppression at WARNING so --quiet sessions see it."""
         now = time.monotonic()
-        last = self._stop_gate_log_at.get(ticker, 0.0)
-        if now - last < STOP_GATE_LOG_INTERVAL_S:
+        last = self._stop_gate_log_at.get(ticker)
+        if last is not None and now - last < STOP_GATE_LOG_INTERVAL_S:
             return
         self._stop_gate_log_at[ticker] = now
         logger.warning(
