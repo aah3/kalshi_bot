@@ -187,6 +187,7 @@ def test_concurrent_skip_log_throttled_per_ticker(monkeypatch):
 
     try:
         monkeypatch.setattr(main, "logger", _Cap())
+        monkeypatch.setattr(main.time, "monotonic", lambda: 5.0)
         main._concurrent_skip_log_at.clear()
         main._max_concurrent_positions = 1
         main._CONCURRENT_SKIP_LOG_INTERVAL_S = 60.0
