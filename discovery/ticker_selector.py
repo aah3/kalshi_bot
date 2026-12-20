@@ -59,7 +59,31 @@ class TickerCriteria:
     competition: str | None = None
     scope: str | None = None
     series_ticker: str | None = None
+    series_prefixes: tuple[str, ...] = ()
     game_only: bool = False
+
+
+def ticker_matches_series_prefixes(
+    ticker: str,
+    series_ticker: str,
+    prefixes: tuple[str, ...] | list[str] | None,
+) -> bool:
+    """True when ticker or series starts with any prefix (case-insensitive).
+
+    Empty prefixes mean no filter. Prefixes must be specific enough that
+    ``KXNCAAMBGAME`` does not match ``KXNCAAFGAME``.
+    """
+    if not prefixes:
+        return True
+    ticker_u = (ticker or "").upper()
+    series_u = (series_ticker or "").upper()
+    for raw in prefixes:
+        prefix = str(raw or "").strip().upper()
+        if not prefix:
+            continue
+        if ticker_u.startswith(prefix) or series_u.startswith(prefix):
+            return True
+    return False
 
 
 def market_filter_rejection(
@@ -72,6 +96,10 @@ def market_filter_rejection(
 
         if not is_game_ticker(market.ticker):
             return "not_game"
+    if not ticker_matches_series_prefixes(
+        market.ticker, market.series_ticker, criteria.series_prefixes
+    ):
+        return "series_prefix"
     if criteria.tradeable_only and not market.is_tradeable():
         return "not_tradeable"
     if market.volume_24h < criteria.min_volume_24h:

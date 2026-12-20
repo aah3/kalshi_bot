@@ -20,6 +20,19 @@ universe:
     top_n: 3
     min_yes_ask: 70
     rank_by: fee_adjusted_roi
+    series_prefixes:
+      - KXNFLGAME
+      - KXNCAAFGAME
+      - KXMLBGAME
+      - KXEPLGAME
+      - KXWCGAME
+      - KXBUNDESLIGAGAME
+      - KXLALIGAGAME
+      - KXSERIEAGAME
+      - KXLIGUE1GAME
+      - KXMLSGAME
+      - KXUCLGAME
+      - KXNWSLGAME
 
 strategy_params:
   hp_min_yes_ask: 70

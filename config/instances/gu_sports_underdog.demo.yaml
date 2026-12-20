@@ -29,6 +29,14 @@ universe:
     max_minutes_to_close: 10080
     live_only: false
     rank_by: screener
+    series_prefixes:
+      - KXNBAGAME
+      - KXWNBAGAME
+      - KXNCAAMBGAME
+      - KXNCAAWBGAME
+      - KXNHLGAME
+      - KXATP
+      - KXWTA
 
 strategy_params:
   entry_max: 30

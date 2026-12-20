@@ -59,7 +59,9 @@ Requires `PyYAML` (`pip install -r requirements.txt`).
 
 See chat/plan notes for full CLI 1:1 maps. Core blocks:
 
-- `universe` → discovery + refresh
+- `universe` → discovery + refresh. `discover.series_prefixes` is an allowlist
+  of ticker/series starts (empty = all series). Prod green_up uses basketball /
+  tennis / hockey; high_prob uses football / baseball / soccer.
 - `strategy_params` → `build_strategy(...)` kwargs
 - `risk` / `persistence` → config + DB/log isolation
 - `lifecycle` / `runtime` → exit flags, monitor, quiet
