@@ -26,6 +26,8 @@ def count_open_positions(
     that already moved to WATCHING in ``evaluate()``).
     ``extra_tickers`` unions leftover blotter / pending tickers that are not
     yet in ``strategy._positions`` (restart leftover occupying the slot).
+    Leftovers still count when they match ``exclude_ticker`` so a same-ticker
+    add cannot bypass 1-concurrent while inventory remains.
     """
     counted: set[str] = set()
 
@@ -67,11 +69,7 @@ def count_open_positions(
         )
 
     if extra_tickers:
-        counted.update(
-            ticker
-            for ticker in extra_tickers
-            if ticker and ticker != exclude_ticker
-        )
+        counted.update(ticker for ticker in extra_tickers if ticker)
 
     return len(counted)
 

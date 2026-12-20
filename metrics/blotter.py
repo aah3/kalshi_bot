@@ -671,6 +671,21 @@ class Blotter:
             if not legs:
                 return
 
+            # contracts is column 5, status is column 7. A stop fill on one
+            # add must not bury leftover inventory (Soak 6 T-0039 / L-0047).
+            open_inventory = [
+                r for r in legs
+                if str(r[7] or "").lower() == "open" and int(r[5] or 0) > 0
+            ]
+            if open_inventory:
+                logger.warning(
+                    "Blotter: close_trade skipped — open inventory remains",
+                    trade_id=trade_id,
+                    open_legs=len(open_inventory),
+                    open_contracts=sum(int(r[5] or 0) for r in open_inventory),
+                )
+                return
+
             total_realised    = sum(r[0] or 0 for r in legs)
             total_settlement  = sum(r[1] or 0 for r in legs)
             total_fees        = sum(r[2] or 0 for r in legs)
@@ -924,6 +939,36 @@ class Blotter:
                 FROM parent_trades
                 WHERE status IN ('open', 'hedged', 'partially_hedged')
                 ORDER BY entry_time DESC
+                """,
+            ).fetchall()
+        return [dict(zip(
+            ["trade_id","ticker","market_title","category","strategy",
+             "total_contracts","total_cost_cents","total_fees_cents",
+             "num_legs","entry_time","status"], r
+        )) for r in rows]
+
+    def live_inventory_summary(self) -> list[dict]:
+        """Parents that still have live contract inventory.
+
+        Unlike ``open_positions_summary`` (parent status open / hedged /
+        partially_hedged), this includes stopped or closed parents that still
+        have leftover open legs (Soak 6 T-0039 / L-0047). Zero-contract stubs
+        are ignored.
+        """
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT p.trade_id, p.ticker, p.market_title, p.category, p.strategy,
+                       p.total_contracts, p.total_cost_cents, p.total_fees_cents,
+                       p.num_legs, p.entry_time, p.status
+                FROM parent_trades p
+                WHERE EXISTS (
+                    SELECT 1 FROM trades l
+                    WHERE l.parent_trade_id = p.trade_id
+                      AND l.status = 'open'
+                      AND COALESCE(l.contracts, 0) > 0
+                )
+                ORDER BY p.entry_time DESC
                 """,
             ).fetchall()
         return [dict(zip(

@@ -219,7 +219,9 @@ class UniverseManager:
         if self.blotter is None:
             return tickers
         try:
-            for row in self.blotter.open_positions_summary():
+            live = getattr(self.blotter, "live_inventory_summary", None)
+            rows = live() if callable(live) else self.blotter.open_positions_summary()
+            for row in rows:
                 t = row.get("ticker")
                 if t:
                     tickers.add(str(t))

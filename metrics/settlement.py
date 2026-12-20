@@ -173,7 +173,8 @@ class SettlementWatcher:
         Immediately scan all open positions for resolved markets.
         Returns a list of SettlementResult for every trade settled this call.
         """
-        open_trades = self._blotter.open_positions_summary()
+        getter = getattr(self._blotter, "live_inventory_summary", None)
+        open_trades = getter() if callable(getter) else self._blotter.open_positions_summary()
         if not open_trades:
             return []
 

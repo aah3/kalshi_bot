@@ -274,6 +274,35 @@ def test_universe_diff_drop_if_flat_protects_open():
     assert "OLD2" in diff.dropped
 
 
+def test_universe_diff_seeds_stopped_parent_leftover():
+    inst = parse_strategy_instance(_minimal_gu())
+    strat = GreenUpStrategy(entry_max_price=30)
+    leftover = "KXNCAAFGAME-26DEC19BSUTEX-BSU"
+    blotter = SimpleNamespace(
+        live_inventory_summary=lambda: [
+            {"ticker": leftover, "trade_id": "T-0039", "status": "stopped"}
+        ],
+        open_positions_summary=lambda: [],
+    )
+    ingestor = SimpleNamespace(
+        tickers=["HOF"],
+        add_tickers=lambda xs: xs,
+        remove_tickers=lambda xs: xs,
+    )
+    mgr = UniverseManager(
+        instance=inst,
+        criteria=None,
+        strategy=strat,
+        ingestor=ingestor,
+        watching=["HOF"],
+        blotter=blotter,
+    )
+    diff = mgr.compute_diff(["HOF"])
+    assert leftover in diff.protected
+    assert leftover in diff.added
+    assert leftover in diff.desired
+
+
 def test_universe_diff_seeds_blotter_leftover_not_watching():
     inst = parse_strategy_instance(_minimal_gu())
     strat = GreenUpStrategy(entry_max_price=30)

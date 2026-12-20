@@ -55,6 +55,17 @@ def test_count_includes_blotter_leftover_not_in_strategy():
     assert count_open_positions(strat, extra_tickers=leftover) == 2
 
 
+def test_count_leftover_blocks_same_ticker_add():
+    """A leftover BSU still occupies the slot when evaluate() excludes BSU."""
+    leftover = "KXNCAAFGAME-26DEC19BSUTEX-BSU"
+    strat = GreenUpStrategy(entry_max_price=25, hedge_trigger_price=68)
+    strat.add_watch_ticker(leftover)
+    strat._positions[leftover].state = PositionState.STOPPED
+    assert count_open_positions(
+        strat, exclude_ticker=leftover, extra_tickers={leftover}
+    ) == 1
+
+
 def test_restore_open_position_occupies_concurrent_slot():
     strat = GreenUpStrategy(entry_max_price=30, hedge_trigger_price=35, stop_loss_cents=10)
     leftover = "KXNCAAFGAME-26DEC19BSUTEX-BSU"
