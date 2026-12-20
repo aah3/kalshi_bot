@@ -35,7 +35,7 @@ def _game_market(
         event_ticker="EVT",
         title="Test game",
         category="Sports",
-        series_ticker="KXNBAGAME",
+        series_ticker=ticker.split("-")[0],
         yes_bid=yes_bid,
         yes_ask=yes_ask,
         no_bid=48,
@@ -56,7 +56,9 @@ def _game_market(
 
 def test_is_game_ticker():
     assert is_game_ticker("KXNBAGAME-26JUN05NYKSAS-NYK")
+    assert is_game_ticker("KXATPCHALLENGERMATCH-26JUL20WATILA-ILA")
     assert not is_game_ticker("KXGOVCA-26-SHIL")
+    assert not is_game_ticker("KXNFLTD-26DEC06CINMIA-CINMGESICKI88-2")
 
 
 def test_parse_game_day_start():
@@ -248,3 +250,44 @@ def test_game_only_filter_rejects_props():
     prop = _game_market(ticker=f"KXNFLTD-{tag}CINMIA-CINMGESICKI88-2", yes_ask=13, yes_bid=12)
     assert market_filter_rejection(game, criteria) is None
     assert market_filter_rejection(prop, criteria) == "not_game"
+
+
+def test_series_prefix_splits_cbb_from_cfb():
+    gu = TickerCriteria(
+        category="Sports",
+        tradeable_only=False,
+        live_only=False,
+        game_only=True,
+        series_prefixes=("KXNBAGAME", "KXNCAAMBGAME", "KXNHLGAME", "KXATP"),
+    )
+    hp = TickerCriteria(
+        category="Sports",
+        tradeable_only=False,
+        live_only=False,
+        game_only=True,
+        series_prefixes=("KXNFLGAME", "KXNCAAFGAME", "KXMLBGAME", "KXBUNDESLIGAGAME"),
+    )
+    nba = _game_market(ticker="KXNBAGAME-26DEC20BOSNYK-BOS", yes_ask=22, yes_bid=21)
+    cbb = _game_market(ticker="KXNCAAMBGAME-26DEC19WINUNT-WIN", yes_ask=18, yes_bid=17)
+    cfb = _game_market(ticker="KXNCAAFGAME-26DEC19BSUTEX-BSU", yes_ask=12, yes_bid=11)
+    nfl = _game_market(ticker="KXNFLGAME-26DEC20CHIGB-CHI", yes_ask=80, yes_bid=79)
+    tennis = _game_market(
+        ticker="KXATPCHALLENGERMATCH-26JUL20WATILA-ILA", yes_ask=24, yes_bid=23
+    )
+    soccer = _game_market(
+        ticker="KXBUNDESLIGAGAME-26DEC19LEVSGE-TIE", yes_ask=13, yes_bid=12
+    )
+
+    assert market_filter_rejection(nba, gu) is None
+    assert market_filter_rejection(cbb, gu) is None
+    assert market_filter_rejection(tennis, gu) is None
+    assert market_filter_rejection(cfb, gu) == "series_prefix"
+    assert market_filter_rejection(nfl, gu) == "series_prefix"
+    assert market_filter_rejection(soccer, gu) == "series_prefix"
+
+    assert market_filter_rejection(cfb, hp) is None
+    assert market_filter_rejection(nfl, hp) is None
+    assert market_filter_rejection(soccer, hp) is None
+    assert market_filter_rejection(cbb, hp) == "series_prefix"
+    assert market_filter_rejection(nba, hp) == "series_prefix"
+    assert market_filter_rejection(tennis, hp) == "series_prefix"

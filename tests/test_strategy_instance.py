@@ -190,10 +190,14 @@ def test_example_prod_yaml_loads():
     assert inst.risk.scope == "sleeve"
     assert inst.universe.discover.live_only is True
     assert inst.universe.discover.game_only is True
+    assert "KXNCAAMBGAME" in inst.universe.discover.series_prefixes
+    assert "KXNCAAFGAME" not in inst.universe.discover.series_prefixes
     assert inst.strategy_params["gu_entry_mode"] == "cross_spread"
     criteria = criteria_from_instance(inst)
     assert criteria is not None
     assert criteria.game_only is True
+    assert "KXNCAAMBGAME" in criteria.series_prefixes
+    assert "KXNCAAFGAME" not in criteria.series_prefixes
 
 
 def test_example_hp_prod_yaml_loads():
@@ -212,6 +216,11 @@ def test_example_hp_prod_yaml_loads():
     assert inst.risk.max_concurrent_positions == 1
     assert inst.risk.scope == "sleeve"
     assert inst.persistence.db_path == "kalshi_bot_prod_hp_sports.db"
+    assert "KXNCAAFGAME" in inst.universe.discover.series_prefixes
+    assert "KXNCAAMBGAME" not in inst.universe.discover.series_prefixes
+    criteria = criteria_from_instance(inst)
+    assert criteria is not None
+    assert "KXNFLGAME" in criteria.series_prefixes
 
 
 def test_runtime_max_minutes_from_yaml():

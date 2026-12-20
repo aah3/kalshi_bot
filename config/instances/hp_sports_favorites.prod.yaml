@@ -30,6 +30,21 @@ universe:
     live_only: true
     rank_by: fee_adjusted_roi
     game_only: true
+    # Sticky favorites: football, baseball, soccer. Basketball/tennis/hockey
+    # stay on green_up. Do not start this process until green_up stays up.
+    series_prefixes:
+      - KXNFLGAME
+      - KXNCAAFGAME
+      - KXMLBGAME
+      - KXEPLGAME
+      - KXWCGAME
+      - KXBUNDESLIGAGAME
+      - KXLALIGAGAME
+      - KXSERIEAGAME
+      - KXLIGUE1GAME
+      - KXMLSGAME
+      - KXUCLGAME
+      - KXNWSLGAME
 
 strategy_params:
   hp_min_yes_ask: 70

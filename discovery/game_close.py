@@ -21,9 +21,10 @@ from datetime import datetime, timedelta, timezone
 
 from discovery.market_client import MarketSummary
 
-# Tickers like KXNBAGAME-26JUN05NYKSAS-NYK, KXWCGAME-26JUN13QATSUI-SUI
+# Tickers like KXNBAGAME-26JUN05NYKSAS-NYK, KXWCGAME-26JUN13QATSUI-SUI,
+# KXATPCHALLENGERMATCH-26JUL20WATILA-ILA (tennis uses MATCH, not GAME).
 _GAME_DATE_RE = re.compile(
-    r"GAME-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d{2})",
+    r"(?:GAME|MATCH)-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d{2})",
     re.IGNORECASE,
 )
 
@@ -55,7 +56,7 @@ _LEAGUE_DURATION_DEFAULT_MINUTES = 180.0
 
 
 def is_game_ticker(ticker: str) -> bool:
-    """True when ``ticker`` embeds a GAME event date (sports match markets)."""
+    """True when ``ticker`` embeds a GAME or MATCH event date."""
     return bool(ticker and _GAME_DATE_RE.search(ticker.upper()))
 
 

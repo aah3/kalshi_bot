@@ -31,9 +31,19 @@ universe:
     max_minutes_to_close: 10080
     live_only: true
     rank_by: screener
-    # GAME moneylines only. TD/spread props outrank dogs on screener score and
-    # a 35c hedge does not print on them during a short session.
+    # GAME/MATCH moneylines only. TD/spread props outrank dogs on screener score
+    # and a 35c hedge does not print on them during a short session.
     game_only: true
+    # Mean-reverting in-play MLs (lead changes). Football/baseball/soccer go to
+    # high_prob. Prefixes are series starts so KXNCAAMB != KXNCAAF.
+    series_prefixes:
+      - KXNBAGAME
+      - KXWNBAGAME
+      - KXNCAAMBGAME
+      - KXNCAAWBGAME
+      - KXNHLGAME
+      - KXATP
+      - KXWTA
 
 strategy_params:
   entry_max: 30

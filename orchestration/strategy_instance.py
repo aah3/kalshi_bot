@@ -96,6 +96,7 @@ class DiscoverConfig:
     competition: str | None = None
     scope: str | None = None
     series_ticker: str | None = None
+    series_prefixes: tuple[str, ...] = ()
     game_only: bool = False
 
 
@@ -409,6 +410,7 @@ def _parse_discover(data: dict[str, Any]) -> DiscoverConfig:
         competition=_opt_str(data.get("competition")),
         scope=_opt_str(data.get("scope")),
         series_ticker=_opt_str(data.get("series_ticker")),
+        series_prefixes=_opt_str_tuple(data.get("series_prefixes")),
         game_only=bool(data.get("game_only", False)),
     )
 
@@ -503,3 +505,14 @@ def _opt_str(value: Any) -> str | None:
         return None
     s = str(value).strip()
     return s or None
+
+
+def _opt_str_tuple(value: Any) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        parts = [p.strip() for p in value.split(",") if p.strip()]
+        return tuple(parts)
+    if isinstance(value, (list, tuple)):
+        return tuple(str(item).strip() for item in value if str(item).strip())
+    raise StrategyInstanceError(f"Invalid series_prefixes: {value!r}")

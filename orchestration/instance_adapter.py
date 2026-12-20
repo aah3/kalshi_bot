@@ -92,6 +92,7 @@ def criteria_from_instance(instance: StrategyInstance) -> TickerCriteria | None:
         competition=d.competition,
         scope=d.scope,
         series_ticker=d.series_ticker,
+        series_prefixes=tuple(getattr(d, "series_prefixes", ()) or ()),
         game_only=bool(getattr(d, "game_only", False)),
     )
 
@@ -371,6 +372,8 @@ def _explicit_discover_fields(d: Any) -> frozenset[str]:
     ):
         if getattr(d, name, None) is not None:
             skip.add(name)
+    if getattr(d, "series_prefixes", ()):
+        skip.add("series_prefixes")
     return frozenset(skip)
 
 
