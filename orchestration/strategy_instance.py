@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal
 
+from orchestration.schedule import Schedule, ScheduleError, parse_schedule
 from strategy.factory import VALID_STRATEGIES
 
 PriceMode = Literal[
@@ -144,12 +145,8 @@ class RuntimeConfig:
     max_runtime_minutes: float | None = None
 
 
-@dataclass(frozen=True)
-class ScheduleConfig:
-    """Phase 2 stub — null schedule means always on."""
-
-    windows: tuple[dict[str, Any], ...] | None = None
-    stop_new_entries_at: str | None = None
+# Back-compat alias — schedule windows live in orchestration.schedule.
+ScheduleConfig = Schedule
 
 
 @dataclass(frozen=True)
@@ -163,7 +160,7 @@ class StrategyInstance:
     persistence: PersistenceConfig = field(default_factory=PersistenceConfig)
     lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
     runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
-    schedule: ScheduleConfig | None = None
+    schedule: Schedule | None = None
 
 
 def load_strategy_instance(
@@ -247,18 +244,10 @@ def parse_strategy_instance(data: dict[str, Any]) -> StrategyInstance:
     )
     runtime = _parse_dataclass(RuntimeConfig, data.get("runtime") or {}, "runtime")
 
-    schedule_raw = data.get("schedule")
-    schedule = None
-    if schedule_raw is not None:
-        if not isinstance(schedule_raw, dict):
-            raise StrategyInstanceError("schedule must be a mapping or null")
-        windows = schedule_raw.get("windows")
-        if windows is not None and not isinstance(windows, list):
-            raise StrategyInstanceError("schedule.windows must be a list or null")
-        schedule = ScheduleConfig(
-            windows=tuple(windows) if windows else None,
-            stop_new_entries_at=schedule_raw.get("stop_new_entries_at"),
-        )
+    try:
+        schedule = parse_schedule(data.get("schedule"))
+    except ScheduleError as exc:
+        raise StrategyInstanceError(str(exc)) from exc
 
     if universe.mode == "static" and not universe.static_tickers:
         raise StrategyInstanceError(

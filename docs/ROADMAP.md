@@ -92,7 +92,23 @@ Continuous single-strategy workers via declarative config (see [STRATEGY_INSTANC
 | Tests | `tests/test_strategy_instance.py` |
 | Dependency | `PyYAML` in `requirements.txt` |
 
-**Not in this change:** multi-process portfolio launcher, shared portfolio risk gate, schedule windows, auto-flatten on shutdown.
+**Not in this change:** auto-flatten on shutdown (still refused).
+
+### Changelog — Portfolio supervisor Phase 2
+
+N-worker launcher with a shared risk gate and schedule windows (`docs/STRATEGY_INSTANCE.md`):
+
+| Change | Detail |
+|--------|--------|
+| `orchestration/portfolio.py` | Portfolio YAML (workers + shared risk + schedule) |
+| `orchestration/schedule.py` | Timezone windows, midnight wrap, `stop_new_entries_at` |
+| `orchestration/portfolio_gate.py` | Sqlite gate; workers fail-open if unset |
+| `orchestration/supervisor.py` | Spawn/stagger/SIGINT; `restart: never` |
+| Examples | `config/portfolios/sports.{demo,prod}.yaml` |
+| Runner | `scripts/run_portfolio_prod.ps1` |
+| Tests | `tests/test_portfolio_supervisor.py` |
+
+Auto-flatten is still not implemented. Halt is cooperative (cancel resting only).
 
 | Area | Status | Next action |
 |------|--------|-------------|

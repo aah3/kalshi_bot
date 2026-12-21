@@ -1,0 +1,45 @@
+# Production portfolio supervisor — green_up + high_prob $1 sleeves.
+# Real money. Does not flatten leftovers or operator positions.
+# Does not auto-start workers; restart: never.
+#
+# Preview:
+#   .venv\Scripts\python.exe -m orchestration.supervisor --portfolio config/portfolios/sports.prod.yaml --dry-run
+# Run (attended):
+#   .\scripts\run_portfolio_prod.ps1 -DurationMinutes 1020
+#
+# One process still equals one strategy. This file is the missing launcher
+# + shared risk gate. Each worker keeps its own sleeve $1 / 1-concurrent;
+# the portfolio caps the SUM (2 concurrent, $5 booked session loss).
+
+id: sports_prod
+env: production
+enabled: true
+
+workers:
+  - instance: config/instances/gu_sports_underdog.prod.yaml
+  - instance: config/instances/hp_sports_favorites.prod.yaml
+
+risk:
+  # Booked P&L across worker blotters (closed/settled/stopped, entry today).
+  daily_loss_limit_cents: 500
+  # Live inventory across workers (leftover open contracts count).
+  max_concurrent_positions: 2
+  max_drawdown_pct: 0.50
+
+# null = always on once launched. Example window (America/New_York):
+#   timezone: America/New_York
+#   windows:
+#     - days: [sun]
+#       start: "09:00"
+#       stop: "02:30"
+#   stop_new_entries_at: "01:45"
+schedule: null
+
+runtime:
+  poll_seconds: 15
+  spawn_stagger_seconds: 3
+  restart: never
+
+persistence:
+  gate_path: kalshi_bot_prod_sports_portfolio.gate.db
+  log_file: kalshi_bot_prod_sports_portfolio.jsonl

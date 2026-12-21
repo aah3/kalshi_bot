@@ -2,6 +2,9 @@
 
 Phase 1 adds a declarative **StrategyInstance** so one worker can run all day
 with mid-session rediscovery, without rewriting strategy/execution cores.
+Phase 2 adds a **portfolio supervisor** that launches N workers, a **shared
+risk gate**, and **schedule windows**. Shutdown still cancels resting orders
+only — it does not flatten.
 
 ## What shipped
 
@@ -12,6 +15,12 @@ with mid-session rediscovery, without rewriting strategy/execution cores.
 | Universe refresh (add/drop watch) | `orchestration/universe_manager.py` |
 | Example instances | `config/instances/*.{demo,prod}.yaml` |
 | CLI | `python main.py --instance PATH [--instance-id ID]` |
+| Portfolio schema + loader | `orchestration/portfolio.py` |
+| Schedule windows | `orchestration/schedule.py` |
+| Shared risk gate | `orchestration/portfolio_gate.py` |
+| Supervisor (N workers) | `python -m orchestration.supervisor --portfolio PATH` |
+| Example portfolios | `config/portfolios/sports.{demo,prod}.yaml` |
+| Prod runner | `.\scripts\run_portfolio_prod.ps1` |
 
 ## Run (demo)
 
@@ -25,6 +34,9 @@ python main.py --instance config/instances/gu_sports_underdog.demo.yaml
 # Schedulable wrapper (demo env forced)
 .\scripts\run_instance_demo_soak.ps1
 .\scripts\run_instance_demo_soak.ps1 -DurationMinutes 90
+
+# Phase 2 — N workers, shared gate (no orders on --dry-run)
+python -m orchestration.supervisor --portfolio config/portfolios/sports.demo.yaml --dry-run
 ```
 
 Soak certification skills (Agent): `.cursor/skills/kalshi-demo-soak`,
@@ -34,7 +46,8 @@ Requires `PyYAML` (`pip install -r requirements.txt`).
 
 ## Behavior notes
 
-- **One process = one instance.** Multi-strategy = N processes (Phase 2 launcher).
+- **One process = one instance.** Multi-strategy = N processes under the
+  Phase 2 supervisor (`python -m orchestration.supervisor --portfolio PATH`).
 - **`refresh_seconds: null`** → startup-only discover (legacy behavior).
 - **Drop policy** never unsubscribes tickers with open strategy state, resting
   orders, or blotter open/hedged trades. Protected tickers may temporarily
@@ -93,8 +106,21 @@ See chat/plan notes for full CLI 1:1 maps. Core blocks:
   `unregister_autostart.ps1` when the soak is done or before shipping
   further changes.
 
-## Phase 2 (not built)
+## Phase 2 (portfolio supervisor)
 
-- Portfolio supervisor launching N workers
-- Shared portfolio risk gate
-- Schedule windows enforcement
+One process still runs one strategy. The supervisor is a separate launcher:
+
+```bash
+python -m orchestration.supervisor --portfolio config/portfolios/sports.prod.yaml --dry-run
+.\scripts\run_portfolio_prod.ps1 -DurationMinutes 1020
+```
+
+| Piece | Behavior |
+|--------|----------|
+| Workers | Enabled YAML paths in `workers[]`, isolated DB/log, staggered spawn (default 3s) to reduce API 429s |
+| Shared gate | `KALSHI_PORTFOLIO_GATE` sqlite. `check_entry_allowed` blocks **new entries** when portfolio concurrent or booked session loss is hit, or when `pause_entries` is set. Hedges/stops still run |
+| Schedule | `schedule.windows` (timezone + weekday + HH:MM, midnight wrap OK). Empty/null = always on once launched. `stop_new_entries_at` pauses entries until window `stop` |
+| Halt | Portfolio daily-loss or window end → cooperative SIGINT / CTRL_BREAK on children. **Does not flatten.** `runtime.restart: never` |
+| Solo workers | Unchanged. No gate env → fail-open |
+
+Do not register this as at-logon autostart unless the operator explicitly asks after an attended session on the current code.
