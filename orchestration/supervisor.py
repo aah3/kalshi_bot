@@ -108,7 +108,10 @@ def build_plan(
         ]
         if runtime_minutes:
             argv.extend(["--max-runtime-minutes", str(runtime_minutes)])
-        db_path = worker.instance.persistence.db_path or ""
+        from config import resolve_runtime_path
+
+        raw_db = worker.instance.persistence.db_path or ""
+        db_path = resolve_runtime_path(raw_db) if raw_db else ""
         workers.append(
             PlannedWorker(
                 instance_id=worker.instance.id,

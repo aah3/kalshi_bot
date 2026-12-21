@@ -23,7 +23,8 @@ Certify a **short, capped** real-money session. Default stake ceiling:
   Expect `production` and `100` (or tighter).
 - Require typed **YES** confirmation (scripts) unless user set SkipConfirm and
   acknowledges risk in-chat.
-- Prefer official scripts: `scripts/run_green_up_prod.ps1`,
+- Dual sports sleeves: prefer `scripts/run_portfolio_prod.ps1` and skill
+  `kalshi-portfolio-ops`. Solo scripts: `scripts/run_green_up_prod.ps1`,
   `scripts/run_high_prob_prod.ps1`.
 - Do **not** flatten on shutdown unless user explicitly asks.
 - Keep soaks short (suggest 30–90 minutes) until multi-hour prod is approved.
@@ -59,10 +60,11 @@ instance files against production keys.
 
 ## During soak
 
-On the **prod** log file from the script (e.g. `kalshi_bot_prod_green_up.jsonl`):
+On the **prod** log file from the script (under `data/`):
 
 ```bash
-python scripts/check_soak_log.py kalshi_bot_prod_green_up.jsonl --env-hint production
+python scripts/check_soak_log.py data/kalshi_bot_prod_green_up.jsonl --env-hint production
+python scripts/check_soak_log.py data/kalshi_bot_prod_gu_sports.jsonl --env-hint production
 ```
 
 Watch for: `kill switch`, `risk_breach`, auth errors, duplicate-order warnings,
@@ -99,5 +101,7 @@ Reconcile:
 ## Related
 
 - Demo / StrategyInstance soaks: skill `kalshi-demo-soak`
-- Prod scripts: `scripts/run_*_prod.ps1`
+- Prod scripts: `scripts/run_*_prod.ps1`, `scripts/run_portfolio_prod.ps1`
+- Dual-sleeve ops: skill `kalshi-portfolio-ops`
+- Paths: `docs/RUNTIME_DATA.md`
 - Roadmap Week 5 micro-pilot

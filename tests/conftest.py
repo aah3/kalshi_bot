@@ -7,8 +7,8 @@ etc.) keep a stale ``config`` reference unless rebound before each test.
 
 It also redirects the structured-logger file and the blotter/metrics SQLite DB
 to a throwaway temp directory *before* ``config`` is imported, so running the
-test suite can never append to the live ``kalshi_bot_prod.jsonl`` /
-``kalshi_bot_prod.db`` (or the demo equivalents). Previously, tests that used
+test suite can never append to the live ``data/kalshi_bot_prod.jsonl`` /
+``data/kalshi_bot_prod.db`` (or the demo equivalents). Previously, tests that used
 the real logger/Blotter polluted production data with synthetic RISK_BREACH
 events and seed trades (e.g. tickers ``T-A`` / ``T8``), which made the prod
 logs/DB impossible to trust when diagnosing real runs.

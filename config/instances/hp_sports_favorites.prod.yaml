@@ -65,8 +65,8 @@ risk:
   max_sector_concentration: 1.0
 
 persistence:
-  db_path: kalshi_bot_prod_hp_sports.db
-  log_file: kalshi_bot_prod_hp_sports.jsonl
+  db_path: data/kalshi_bot_prod_hp_sports.db
+  log_file: data/kalshi_bot_prod_hp_sports.jsonl
 
 lifecycle:
   on_flat: keep_running

@@ -12,12 +12,17 @@ __pycache__/
 !trading/kalshi_order_v2.py
 !tests/test_kalshi_order_v2.py
 
-# Local databases and logs
+# Local databases and logs (runtime artifacts live in data/)
 *.db
+*.db-wal
+*.db-shm
+*.kill_switch_alert.json
 kalshi_bot.jsonl
 kalshi_bot_*.jsonl
+data/*.jsonl
 testing.txt
 testing.md
 reports/
 kalshi_private_key.pem
 kalshi_bot_prod.jsonl.archive-20260531
+!data/README.md

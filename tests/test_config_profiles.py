@@ -22,7 +22,8 @@ def _reload_config(monkeypatch, **env):
     return importlib.import_module("config")
 
 
-def test_demo_profile_defaults(monkeypatch):
+def test_demo_profile_defaults(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     cfg = _reload_config(
         monkeypatch,
         KALSHI_ENV="demo",
@@ -33,12 +34,13 @@ def test_demo_profile_defaults(monkeypatch):
     assert cfg.IS_PRODUCTION is False
     assert cfg.MAX_POSITION_CENTS == 10_000
     assert cfg.DAILY_LOSS_LIMIT_CENTS == 50_000
-    assert cfg.DB_PATH == "kalshi_bot_demo.db"
-    assert cfg.LOG_FILE == "kalshi_bot_demo.jsonl"
+    assert cfg.DB_PATH == "data/kalshi_bot_demo.db"
+    assert cfg.LOG_FILE == "data/kalshi_bot_demo.jsonl"
     assert "demo-api.kalshi.co" in cfg.BASE_URL
 
 
-def test_prod_profile_defaults(monkeypatch):
+def test_prod_profile_defaults(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     cfg = _reload_config(
         monkeypatch,
         KALSHI_ENV="production",
@@ -49,8 +51,8 @@ def test_prod_profile_defaults(monkeypatch):
     assert cfg.MAX_POSITION_CENTS == 100
     assert cfg.DAILY_LOSS_LIMIT_CENTS == 500
     assert cfg.MAX_CONCURRENT_POSITIONS == 1
-    assert cfg.DB_PATH == "kalshi_bot_prod.db"
-    assert cfg.LOG_FILE == "kalshi_bot_prod.jsonl"
+    assert cfg.DB_PATH == "data/kalshi_bot_prod.db"
+    assert cfg.LOG_FILE == "data/kalshi_bot_prod.jsonl"
     assert "external-api.kalshi.com" in cfg.BASE_URL
 
 

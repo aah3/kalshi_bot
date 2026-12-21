@@ -57,7 +57,7 @@ python main.py --instance config/instances/gu_sports_underdog.demo.yaml
 
 ### During soak (every 15–30m or on `/loop`)
 
-Use [scripts/check_soak_log.py](scripts/check_soak_log.py) or equivalent greps on the **instance** log file (e.g. `kalshi_bot_demo_gu_sports.jsonl`):
+Use [scripts/check_soak_log.py](../../../scripts/check_soak_log.py) or equivalent greps on the **instance** log file (e.g. `data/kalshi_bot_demo_gu_sports.jsonl`):
 
 Pass signals:
 - `StrategyInstance loaded` / `Kalshi trading bot started` with `instance_id`
