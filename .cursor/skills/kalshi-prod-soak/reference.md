@@ -22,8 +22,10 @@ Verdict:
 
 | Script | DB | Log |
 |--------|----|-----|
-| `run_green_up_prod.ps1` | `kalshi_bot_prod_green_up.db` | `kalshi_bot_prod_green_up.jsonl` |
-| `run_high_prob_prod.ps1` | `kalshi_bot_prod_high_prob.db` | `kalshi_bot_prod_high_prob.jsonl` |
+| `run_green_up_prod.ps1` | `data/kalshi_bot_prod_green_up.db` | `data/kalshi_bot_prod_green_up.jsonl` |
+| `run_high_prob_prod.ps1` | `data/kalshi_bot_prod_high_prob.db` | `data/kalshi_bot_prod_high_prob.jsonl` |
+| `run_portfolio_prod.ps1` GU | `data/kalshi_bot_prod_gu_sports.db` | `data/kalshi_bot_prod_gu_sports.jsonl` |
+| `run_portfolio_prod.ps1` HP | `data/kalshi_bot_prod_hp_sports.db` | `data/kalshi_bot_prod_hp_sports.jsonl` |
 
 ## Abort conditions (stop soak immediately)
 

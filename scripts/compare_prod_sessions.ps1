@@ -18,8 +18,8 @@ Set-Location $ProjectRoot
 $env:KALSHI_ENV = "production"
 
 $dbs = @{
-    "green_up"  = "kalshi_bot_prod_green_up.db"
-    "high_prob" = "kalshi_bot_prod_high_prob.db"
+    "green_up"  = "data/kalshi_bot_prod_green_up.db"
+    "high_prob" = "data/kalshi_bot_prod_high_prob.db"
 }
 
 Write-Host ""
@@ -46,8 +46,8 @@ foreach ($name in @("green_up", "high_prob")) {
 
 Write-Host "Log grep (recent events):" -ForegroundColor Cyan
 foreach ($pair in @(
-    @{ name = "green_up";  log = "kalshi_bot_prod_green_up.jsonl" },
-    @{ name = "high_prob"; log = "kalshi_bot_prod_high_prob.jsonl" }
+    @{ name = "green_up";  log = "data/kalshi_bot_prod_green_up.jsonl" },
+    @{ name = "high_prob"; log = "data/kalshi_bot_prod_high_prob.jsonl" }
 )) {
     $logPath = $pair.log
     if (Test-Path $logPath) {

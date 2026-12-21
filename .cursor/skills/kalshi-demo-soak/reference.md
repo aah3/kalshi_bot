@@ -22,22 +22,22 @@ Verdict:
 
 | Mode | Typical log | Typical DB |
 |------|-------------|------------|
-| Demo profile | `kalshi_bot_demo.jsonl` | `kalshi_bot_demo.db` |
-| Instance `gu_sports_underdog` | `kalshi_bot_demo_gu_sports.jsonl` | `kalshi_bot_demo_gu_sports.db` |
-| Instance `hp_sports_favorites` | `kalshi_bot_demo_hp_sports.jsonl` | `kalshi_bot_demo_hp_sports.db` |
+| Demo profile | `data/kalshi_bot_demo.jsonl` | `data/kalshi_bot_demo.db` |
+| Instance `gu_sports_underdog` | `data/kalshi_bot_demo_gu_sports.jsonl` | `data/kalshi_bot_demo_gu_sports.db` |
+| Instance `hp_sports_favorites` | `data/kalshi_bot_demo_hp_sports.jsonl` | `data/kalshi_bot_demo_hp_sports.db` |
 
 Always prefer paths printed at startup (`StrategyInstance loaded` / config line).
 
 ## Grep / check helpers
 
 ```bash
-python scripts/check_soak_log.py kalshi_bot_demo_gu_sports.jsonl
+python scripts/check_soak_log.py data/kalshi_bot_demo_gu_sports.jsonl
 ```
 
 Manual patterns (PowerShell):
 
 ```powershell
-Select-String -Path kalshi_bot_demo_gu_sports.jsonl -Pattern 'ERROR|traceback|risk_breach|kill switch|Universe:'
+Select-String -Path data/kalshi_bot_demo_gu_sports.jsonl -Pattern 'ERROR|traceback|risk_breach|kill switch|Universe:'
 ```
 
 ## Pass criteria (StrategyInstance 1–2h)

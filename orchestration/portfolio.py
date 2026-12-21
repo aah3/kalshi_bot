@@ -181,9 +181,10 @@ def parse_portfolio(data: dict[str, Any], *, source: Path | None = None) -> Port
 
 
 def default_gate_path(portfolio: Portfolio) -> Path:
-    if portfolio.persistence.gate_path:
-        return Path(portfolio.persistence.gate_path)
-    return Path(f"kalshi_bot_{portfolio.id}.gate.db")
+    from config import resolve_runtime_path
+
+    raw = portfolio.persistence.gate_path or f"kalshi_bot_{portfolio.id}.gate.db"
+    return Path(resolve_runtime_path(raw))
 
 
 def _parse_worker(item: Any, index: int, *, base: Path) -> PortfolioWorker:

@@ -3,7 +3,7 @@
 scripts/check_soak_log.py — summarize a bot JSONL log for soak certification.
 
 Usage:
-  python scripts/check_soak_log.py kalshi_bot_demo_gu_sports.jsonl
+  python scripts/check_soak_log.py data/kalshi_bot_demo_gu_sports.jsonl
   python scripts/check_soak_log.py path/to/log.jsonl --env-hint demo
 """
 

@@ -40,10 +40,11 @@ Set **both** profiles in `.env` once; toggle with `KALSHI_ENV` only:
 | `KALSHI_PROD_MAX_DRAWDOWN_PCT` | — | `0.05` |
 | `KALSHI_DEMO_MAX_CONCURRENT_POSITIONS` | `5` | — |
 | `KALSHI_PROD_MAX_CONCURRENT_POSITIONS` | — | `1` |
-| `KALSHI_DEMO_DB_PATH` | `kalshi_bot_demo.db` | — |
-| `KALSHI_PROD_DB_PATH` | — | `kalshi_bot_prod.db` |
-| `KALSHI_DEMO_LOG_FILE` | `kalshi_bot_demo.jsonl` | — |
-| `KALSHI_PROD_LOG_FILE` | — | `kalshi_bot_prod.jsonl` |
+| `KALSHI_DATA_DIR` | `data` | `data` |
+| `KALSHI_DEMO_DB_PATH` | `data/kalshi_bot_demo.db` | — |
+| `KALSHI_PROD_DB_PATH` | — | `data/kalshi_bot_prod.db` |
+| `KALSHI_DEMO_LOG_FILE` | `data/kalshi_bot_demo.jsonl` | — |
+| `KALSHI_PROD_LOG_FILE` | — | `data/kalshi_bot_prod.jsonl` |
 
 Generic keys (`KALSHI_MAX_POSITION_CENTS`, `KALSHI_DB_PATH`, …) apply when no `KALSHI_DEMO_*` / `KALSHI_PROD_*` value is set for that field.
 
@@ -53,7 +54,7 @@ Generic keys (`KALSHI_MAX_POSITION_CENTS`, `KALSHI_DB_PATH`, …) apply when no 
 python -c "import config; print(config.ENV, config.MAX_POSITION_CENTS, config.DB_PATH)"
 ```
 
-Expect `demo` and `10000` during certification; expect `production` and `100` only for the micro-pilot.
+Expect `demo` and `10000` during certification; expect `production` and `100` only for the micro-pilot. DB/log paths should be under `data/`.
 
 ---
 
@@ -109,6 +110,14 @@ N-worker launcher with a shared risk gate and schedule windows (`docs/STRATEGY_I
 | Tests | `tests/test_portfolio_supervisor.py` |
 
 Auto-flatten is still not implemented. Halt is cooperative (cancel resting only).
+
+### Changelog — Runtime data directory (2026-12-20)
+
+Blotter DBs, JSONL logs, WAL files, kill-switch sentinels, and portfolio gates
+live in `data/` (`KALSHI_DATA_DIR`). `config.resolve_runtime_path()` maps
+relative filenames there and falls back to a leftover repo-root file so a live
+session is not cut off mid-move. Operator status: [RUNTIME_DATA.md](RUNTIME_DATA.md).
+Migrate after stop: `.\scripts\migrate_runtime_data.ps1`.
 
 | Area | Status | Next action |
 |------|--------|-------------|
@@ -1008,7 +1017,7 @@ Work top-to-bottom. Do not start Week 5 prod until every **Success criteria** ro
 | # | Step | How to execute | Success criteria |
 |---|------|----------------|------------------|
 | 1 | Tests green | `python -m pytest tests/ -v` | 248 passed, 0 failed |
-| 2 | Config profile | `python -c "import config; print(config.ENV, config.MAX_POSITION_CENTS, config.DB_PATH)"` | `demo`, `10000`, `kalshi_bot_demo.db` (or your demo overrides) |
+| 2 | Config profile | `python -c "import config; print(config.ENV, config.MAX_POSITION_CENTS, config.DB_PATH)"` | `demo`, `10000`, `data/kalshi_bot_demo.db` (or your demo overrides) |
 | 3 | 30 min soak | [Step 1.4](#step-14--run-bot-30-minutes-graceful-shutdown) with explicit tickers + `--strategy high_prob` | Process runs 30 min; Ctrl+C → exit 0; log has `shutdown`; `python tools/trade.py orders` empty |
 | 4 | Circuit breaker A | [Test A](#test-a--percent-drawdown-max_drawdown_pct) — `KALSHI_DEMO_MAX_DRAWDOWN_PCT=0.01` | Log: `max drawdown exceeded`, `kill switch`; orders cancelled; restore `0.10` after |
 | 5 | Circuit breaker B | [Test B](#test-b--session-loss-limit-daily_loss_limit_cents) — `KALSHI_DEMO_DAILY_LOSS_LIMIT_CENTS=500` | Log: `session loss limit exceeded`, `kill switch`; restore normal limit after. **Prod path signed 2026-06-18** (see Test B pass record); repeat in **demo** for checklist |

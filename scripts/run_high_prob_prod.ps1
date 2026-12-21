@@ -47,8 +47,8 @@ $env:KALSHI_ENV                          = "production"
 $env:KALSHI_PROD_MAX_POSITION_CENTS      = "$StakeCents"
 $env:KALSHI_MAX_POSITION_CENTS             = "$StakeCents"
 $env:KALSHI_PROD_MAX_CONCURRENT_POSITIONS  = "$MaxConcurrent"
-$env:KALSHI_PROD_DB_PATH                   = "kalshi_bot_prod_high_prob.db"
-$env:KALSHI_PROD_LOG_FILE                  = "kalshi_bot_prod_high_prob.jsonl"
+$env:KALSHI_PROD_DB_PATH                   = "data/kalshi_bot_prod_high_prob.db"
+$env:KALSHI_PROD_LOG_FILE                  = "data/kalshi_bot_prod_high_prob.jsonl"
 
 # Strategy-specific (high_prob reads these at runtime)
 $env:KALSHI_HP_LIMIT_OFFSET = "$LimitOffset"

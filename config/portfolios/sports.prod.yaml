@@ -41,5 +41,5 @@ runtime:
   restart: never
 
 persistence:
-  gate_path: kalshi_bot_prod_sports_portfolio.gate.db
-  log_file: kalshi_bot_prod_sports_portfolio.jsonl
+  gate_path: data/kalshi_bot_prod_sports_portfolio.gate.db
+  log_file: data/kalshi_bot_prod_sports_portfolio.jsonl

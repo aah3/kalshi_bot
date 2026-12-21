@@ -50,8 +50,8 @@ $env:KALSHI_ENV                          = "production"
 $env:KALSHI_PROD_MAX_POSITION_CENTS      = "$MaxPositionCents"
 $env:KALSHI_MAX_POSITION_CENTS             = "$MaxPositionCents"
 $env:KALSHI_PROD_MAX_CONCURRENT_POSITIONS  = "$MaxConcurrent"
-$env:KALSHI_PROD_DB_PATH                   = "kalshi_bot_prod_green_up.db"
-$env:KALSHI_PROD_LOG_FILE                  = "kalshi_bot_prod_green_up.jsonl"
+$env:KALSHI_PROD_DB_PATH                   = "data/kalshi_bot_prod_green_up.db"
+$env:KALSHI_PROD_LOG_FILE                  = "data/kalshi_bot_prod_green_up.jsonl"
 $env:KALSHI_MAX_SECTOR_CONCENTRATION       = "1.0"
 
 # ── Safety gate ──────────────────────────────────────────────────────────────

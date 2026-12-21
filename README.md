@@ -4,6 +4,8 @@ Production-grade automated trading system for [Kalshi](https://kalshi.com) binar
 
 ### Recent updates
 
+- **Runtime data dir (2026-12-20)** — blotter SQLite, JSONL logs, WAL files, kill-switch sentinels, and portfolio gates live in [`data/`](data/README.md) (`KALSHI_DATA_DIR`, default `data`). Root leftovers fall back until you stop the process and run `.\scripts\migrate_runtime_data.ps1`. Operator status commands: [docs/RUNTIME_DATA.md](docs/RUNTIME_DATA.md).
+- **Portfolio supervisor (2026-12-20)** — `python -m orchestration.supervisor` launches N `--instance` workers with a shared SQLite entry gate and schedule windows. Prod runner: `.\scripts\run_portfolio_prod.ps1`. Shutdown still cancels resting only (does not flatten). Dual $1 sports sleeves: GU (`gu_sports_underdog`) + HP (`hp_sports_favorites`).
 - **Green-up execution (2026-06-06)** — game markets use **effective `minutes_to_close`** in the market registry (`discovery/game_close.py`) so stop-loss is not suppressed by far-future settlement times; relative hedge triggers cap at **95¢** (`KALSHI_GREEN_UP_HEDGE_TRIGGER_CAP`) to keep NO legs executable; hedge/stop logic works on **one-sided books** (bid-only near resolution); optional **`--auto-take-profit`** submits cross-spread YES sells on `PROFIT_TARGET` alerts; shutdown always closes aiohttp sessions even if the ingestor task errors.
 - **One-sided book parity (2026-06-06)** — `high_prob` and `mean_reversion` use the same `strategy/book_normalize.py` helper as `green_up`: entries still require a two-sided book, but resting TP/stop exits work when only the bid is present (see [One-sided order books](#one-sided-order-books)).
 - **Trade lifecycle & blotter P&L (2026-05-30/31)** — exit/stop fills **close the entry leg** with realised P&L (no phantom opposing legs); green_up hedged parents stay `hedged` until settlement (`mark_trade_hedged`); stop/exit fills finalize even when Kalshi reports contra-side labels (`side: "no"`). Same fill handling for `high_prob` and `mean_reversion`. Maintenance: `scripts/cleanup_stale_trades.py`.
@@ -724,7 +726,7 @@ python tools/blotter_report.py calibration --days 30
 
 ## Trade history and blotter
 
-Every trade opened through **`main.py`** is recorded in a SQLite database (default `kalshi_bot.db`, path via `KALSHI_DB_PATH`). Two tables:
+Every trade opened through **`main.py`** is recorded in a SQLite database under [`data/`](data/README.md) (default `data/kalshi_bot_demo.db` / `data/kalshi_bot_prod.db`, path via `KALSHI_DB_PATH` / instance YAML `persistence.db_path`). Two tables:
 
 | Table | Contents |
 |-------|----------|
@@ -742,7 +744,7 @@ Every trade opened through **`main.py`** is recorded in a SQLite database (defau
 
 Stale or pre-fix rows (phantom second legs, parents stuck `open` after stop) can be reconciled with `python scripts/cleanup_stale_trades.py` (dry-run by default; `--apply` to persist).
 
-The same database also holds **metrics** tables (`signals`, `metrics_fills`, `equity_snapshots`) for fill rate, Sharpe, and drawdown. Structured JSON logs go to `kalshi_bot.jsonl` (`KALSHI_LOG_FILE`).
+The same database also holds **metrics** tables (`signals`, `metrics_fills`, `equity_snapshots`) for fill rate, Sharpe, and drawdown. Structured JSON logs go to `data/kalshi_bot_{demo,prod}.jsonl` (`KALSHI_LOG_FILE`). Instance sleeves use isolated files such as `data/kalshi_bot_prod_gu_sports.db`. Always query the sleeve DB, not the default prod file. See [docs/RUNTIME_DATA.md](docs/RUNTIME_DATA.md).
 
 **Not recorded automatically:** orders placed only via `tools/trade.py` (manual CLI) or directly on the Kalshi website — those live on the exchange, not in the bot blotter unless you add them manually.
 
@@ -821,7 +823,7 @@ python tools/replay.py replay --input data/session.jsonl --strategy mean_reversi
 
 ## Troubleshooting
 
-Common issues when running the bot or `tools/trade.py`. Check structured logs in `kalshi_bot.jsonl` (`KALSHI_LOG_FILE`) for `ORDER_SENT`, `SYSTEM`, and strategy events.
+Common issues when running the bot or `tools/trade.py`. Check structured logs in `data/kalshi_bot_{demo,prod}.jsonl` (`KALSHI_LOG_FILE`) for `ORDER_SENT`, `SYSTEM`, and strategy events.
 
 ### Market order shows `status=cancelled`
 
@@ -952,7 +954,12 @@ Common issues when running the bot or `tools/trade.py`. Check structured logs in
 kalshi_bot/
 ├── config.py                     Tunable parameters (demo/prod profiles, fees, risk)
 ├── main.py                       Bot entry point + discovery CLI
+├── data/                         Runtime SQLite + JSONL (gitignored; see data/README.md)
+├── logs/                         Supervisor/worker stdout/stderr captures
 ├── docs/ROADMAP.md               Certification / rollout plan
+├── docs/RUNTIME_DATA.md          Operator status + file locations
+├── docs/STRATEGY_INSTANCE.md     Instance YAML + portfolio supervisor
+├── orchestration/                StrategyInstance, universe refresh, supervisor, gate
 ├── scripts/                      Production PowerShell runners, cleanup_stale_trades, session compare
 ├── strategy/
 │   ├── base_strategy.py          Signal interface
@@ -1011,7 +1018,8 @@ kalshi_bot/
 | `HEDGE_TRIGGER_CAP_CENTS` | 95 | Green-up: max YES bid hedge trigger (keeps NO leg executable) |
 | `AUTO_TAKE_PROFIT_ON_ALERT` | false | Same as `--auto-take-profit` when env set |
 | `STOP_LOSS_CLOSE_WINDOW_MINUTES` | 5 | Suppress stops when more than N minutes remain before close (`0` = always allow) |
-| `KALSHI_DB_PATH` | demo/prod paths | Blotter DB (`KALSHI_DEMO_DB_PATH` / `KALSHI_PROD_DB_PATH`) |
+| `KALSHI_DATA_DIR` | `data` | Directory for blotter DBs, JSONL logs, and portfolio gates |
+| `KALSHI_DB_PATH` | `data/kalshi_bot_{demo,prod}.db` | Blotter DB (`KALSHI_DEMO_DB_PATH` / `KALSHI_PROD_DB_PATH`) |
 | `KALSHI_MONITOR_INTERVAL` | 15 | Live table refresh (seconds); `0` = off |
 | `KALSHI_MAX_CONCURRENT_POSITIONS` | `0` | Cap entry legs per strategy (`0` = unlimited) |
 | `KALSHI_LIVE_ONLY` | `true` | Live discovery + entry gates |

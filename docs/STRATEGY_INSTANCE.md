@@ -39,8 +39,9 @@ python main.py --instance config/instances/gu_sports_underdog.demo.yaml
 python -m orchestration.supervisor --portfolio config/portfolios/sports.demo.yaml --dry-run
 ```
 
-Soak certification skills (Agent): `.cursor/skills/kalshi-demo-soak`,
-`.cursor/skills/kalshi-prod-soak`. Log helper: `python scripts/check_soak_log.py <log.jsonl>`.
+Soak / ops skills (Agent): `.cursor/skills/kalshi-demo-soak`,
+`.cursor/skills/kalshi-prod-soak`, `.cursor/skills/kalshi-portfolio-ops`.
+Log helper: `python scripts/check_soak_log.py data/<log.jsonl>`.
 
 Requires `PyYAML` (`pip install -r requirements.txt`).
 
@@ -76,7 +77,9 @@ See chat/plan notes for full CLI 1:1 maps. Core blocks:
   of ticker/series starts (empty = all series). Prod green_up uses basketball /
   tennis / hockey; high_prob uses football / baseball / soccer.
 - `strategy_params` → `build_strategy(...)` kwargs
-- `risk` / `persistence` → config + DB/log isolation
+- `risk` / `persistence` → config + DB/log isolation. Relative `db_path` /
+  `log_file` / `gate_path` resolve under `data/` (`KALSHI_DATA_DIR`). See
+  [RUNTIME_DATA.md](RUNTIME_DATA.md).
 - `lifecycle` / `runtime` → exit flags, monitor, quiet
 
 ## Kill-switch alerting & unattended autostart

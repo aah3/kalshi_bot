@@ -9,8 +9,9 @@ Credentials (both environments can live in .env at once):
 Risk / paths (per-environment overrides — switch with KALSHI_ENV only):
     KALSHI_DEMO_MAX_POSITION_CENTS / KALSHI_PROD_MAX_POSITION_CENTS
     KALSHI_DEMO_DAILY_LOSS_LIMIT_CENTS / KALSHI_PROD_DAILY_LOSS_LIMIT_CENTS
-    KALSHI_DEMO_DB_PATH / KALSHI_PROD_DB_PATH
-    KALSHI_DEMO_LOG_FILE / KALSHI_PROD_LOG_FILE
+    KALSHI_DEMO_DB_PATH / KALSHI_PROD_DB_PATH  (default: data/kalshi_bot_{demo,prod}.db)
+    KALSHI_DEMO_LOG_FILE / KALSHI_PROD_LOG_FILE (default: data/kalshi_bot_{demo,prod}.jsonl)
+    KALSHI_DATA_DIR (default: data) — blotter DBs, JSONL logs, portfolio gates
     (Generic KALSHI_MAX_POSITION_CENTS etc. apply to both if set and no per-env value)
 
 On Windows, put assignments in `.env` next to this module; shell exports win if already set.
@@ -71,6 +72,65 @@ def _resolve_env_str(
         or os.getenv(generic_key, "").strip()
         or (prod_default if IS_PRODUCTION else demo_default)
     )
+
+
+# SQLite blotters, JSONL logs, and portfolio gates live under this directory.
+# Override with KALSHI_DATA_DIR (absolute or relative to process cwd).
+DATA_DIR: str = os.getenv("KALSHI_DATA_DIR", "data").strip() or "data"
+
+
+def resolve_runtime_path(
+    raw: str,
+    *,
+    data_dir: str | Path | None = None,
+    cwd: str | Path | None = None,
+) -> str:
+    """Place relative runtime artifacts under DATA_DIR.
+
+    Absolute paths and ``:memory:`` are unchanged. Nested relative paths that
+    are not the data dir itself (for example ``logs/supervisor.out.log``)
+    are unchanged. Bare filenames land in ``data/``.
+
+    If the data-dir file is missing but the same basename still exists at
+    repo root, the root path is returned so a live session is not cut off
+    mid-move.
+    """
+    text = (raw or "").strip()
+    if not text or text == ":memory:":
+        return text
+
+    path = Path(text)
+    if path.is_absolute():
+        return text
+
+    root = Path(cwd) if cwd is not None else Path.cwd()
+    base = Path(data_dir) if data_dir is not None else Path(DATA_DIR)
+    if not base.is_absolute():
+        base = root / base
+
+    if path.parts[0] == base.name:
+        target = base.joinpath(*path.parts[1:]) if len(path.parts) > 1 else base
+        legacy = root / path.name
+    elif len(path.parts) > 1:
+        return path.as_posix()
+    else:
+        target = base / path
+        legacy = root / path
+
+    if target.exists():
+        return _format_runtime_path(target, root)
+    if legacy.exists() and legacy.resolve() != target.resolve():
+        return _format_runtime_path(legacy, root)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return _format_runtime_path(target, root)
+
+
+def _format_runtime_path(path: Path, root: Path) -> str:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _resolve_env_int(
@@ -323,11 +383,13 @@ SETTLEMENT_LOOKBACK_DAYS: int         = 3
 
 # ─── Database ─────────────────────────────────────────────────────────────────
 
-DB_PATH: str = _resolve_env_str(
-    "DB_PATH",
-    "KALSHI_DB_PATH",
-    demo_default="kalshi_bot_demo.db",
-    prod_default="kalshi_bot_prod.db",
+DB_PATH: str = resolve_runtime_path(
+    _resolve_env_str(
+        "DB_PATH",
+        "KALSHI_DB_PATH",
+        demo_default="kalshi_bot_demo.db",
+        prod_default="kalshi_bot_prod.db",
+    )
 )
 POSTGRES_URL: str = os.getenv("KALSHI_POSTGRES_URL", "")
 USE_POSTGRES: bool = bool(POSTGRES_URL)
@@ -346,11 +408,13 @@ LOG_CONSOLE: bool = os.getenv("KALSHI_LOG_CONSOLE", "true").strip().lower() not 
     "0",
     "no",
 )
-LOG_FILE: str = _resolve_env_str(
-    "LOG_FILE",
-    "KALSHI_LOG_FILE",
-    demo_default="kalshi_bot_demo.jsonl",
-    prod_default="kalshi_bot_prod.jsonl",
+LOG_FILE: str = resolve_runtime_path(
+    _resolve_env_str(
+        "LOG_FILE",
+        "KALSHI_LOG_FILE",
+        demo_default="kalshi_bot_demo.jsonl",
+        prod_default="kalshi_bot_prod.jsonl",
+    )
 )
 
 

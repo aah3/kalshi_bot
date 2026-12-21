@@ -38,9 +38,9 @@
   a clear "watcher done" signal.
 
 .EXAMPLE
-  .\scripts\watch_kill_switch.ps1 -DbPath kalshi_bot_prod_instance.db -LogPath kalshi_bot_prod_instance.jsonl
+  .\scripts\watch_kill_switch.ps1 -DbPath data/kalshi_bot_prod_instance.db -LogPath data/kalshi_bot_prod_instance.jsonl
 .EXAMPLE
-  .\scripts\watch_kill_switch.ps1 -DbPath kalshi_bot_prod_instance.db -Loop
+  .\scripts\watch_kill_switch.ps1 -DbPath data/kalshi_bot_prod_instance.db -Loop
 #>
 param(
     [Parameter(Mandatory = $true)]

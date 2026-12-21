@@ -118,7 +118,7 @@ def initial_tickers_hint(instance: StrategyInstance) -> list[str]:
 def _apply_persistence(instance: StrategyInstance) -> None:
     p = instance.persistence
     if p.db_path:
-        path = str(p.db_path)
+        path = config.resolve_runtime_path(str(p.db_path))
         os.environ["KALSHI_DB_PATH"] = path
         if config.ENV == "demo":
             os.environ["KALSHI_DEMO_DB_PATH"] = path
@@ -127,7 +127,7 @@ def _apply_persistence(instance: StrategyInstance) -> None:
         config.DB_PATH = path
 
     if p.log_file:
-        path = str(p.log_file)
+        path = config.resolve_runtime_path(str(p.log_file))
         os.environ["KALSHI_LOG_FILE"] = path
         if config.ENV == "demo":
             os.environ["KALSHI_DEMO_LOG_FILE"] = path

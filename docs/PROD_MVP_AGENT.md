@@ -12,19 +12,18 @@ copy to match.
 
 ## Mission (do not expand)
 
-Run **one** `green_up` Sports sleeve in production at:
+Run **two** $1 Sports sleeves under the portfolio supervisor:
 
-- **$1** max position size
-- **1** concurrent position
-- **$5** daily loss limit
+- Green-up: `config/instances/gu_sports_underdog.prod.yaml`
+- High-prob: `config/instances/hp_sports_favorites.prod.yaml`
+- Portfolio: `config/portfolios/sports.prod.yaml`
+- Runner: `.\scripts\run_portfolio_prod.ps1`
 
-Fixed to this scope until the operator explicitly asks otherwise:
-
-- Instance config: `config/instances/gu_sports_underdog.prod.yaml`
-- Runner: `.\scripts\run_instance_prod.ps1`
-- Shutdown cancels resting orders only — it does **not** flatten open positions
-- Do **not** add `kelly` / `arb` / `mean_reversion`, and do **not** raise size,
-  until the operator asks
+Per sleeve: **$1** max position, **1** concurrent, **$5** sleeve daily loss
+(`risk.scope: sleeve`). Portfolio gate: **2** concurrent across workers, **$5**
+booked session loss. Shutdown cancels resting orders only — it does **not**
+flatten. Do **not** add `kelly` / `arb` / `mean_reversion`, and do **not** raise
+size, until the operator asks.
 
 ## Hard rules
 
@@ -45,34 +44,26 @@ Fixed to this scope until the operator explicitly asks otherwise:
 - Do not re-register Task Scheduler autostart unless the operator explicitly
   asks for an unattended overnight soak
 
-## Status (as of 2026-12-19)
+## Status (as of 2026-12-20)
 
-- Sleeve session-loss (`risk.scope: sleeve`) and leftover blotter restore
-  landed on `main` via PRs #10 and #11. Soak 6 is still the pre-restore
-  process until a cooperative restart. IOC 0-fill entries must not pin
-  `max_concurrent_positions`; skip-log flood is throttled on PR #13.
-  GTC stop sells must not set `post_only` (HTTP 400 `post only cross`
-  retry storm: Soak 6 TIE 747 GTC, BSU ~6k) — latch + backoff on the
-  follow-up branch. Neither PR is loaded in the live Soak 6 process.
-- Three attended $1 sessions plus one ~4.5h always-on run completed; hedge
-  proven (T-0002, T-0005), leftover-parent settlements work (T-0004)
-- Kill-switch alerting (`risk/kill_switch_alert.py`,
-  `scripts/watch_kill_switch.ps1`) and autostart tooling
-  (`scripts/register_autostart.ps1` / `unregister_autostart.ps1`) landed via
-  [PR #2](https://github.com/aah3/kalshi_bot/pull/2)
-- Stop-fill blotter bug fixed in the same PR: a stop-loss close now rolls the
-  parent trade up to status `stopped` instead of silently landing as
-  `closed` — unit-tested, not yet validated in a live session
-- Task Scheduler was registered, used, then unregistered (14 Sep) — nothing
-  currently starts at logon
+- Dual $1 sleeves ran attended, then cut over to the portfolio supervisor
+  (`python -m orchestration.supervisor`, PR #19). Isolated DBs/logs, shared
+  gate, 3s spawn stagger, `restart: never`.
+- Sports discovery is split: GU = basketball/hockey/tennis; HP =
+  football/baseball/soccer (PR #18).
+- Sleeve session-loss (`risk.scope: sleeve`), leftover blotter restore,
+  IOC 0-fill slot release, skip-log throttle, and GTC stop `post_only`
+  latch are on `main` (PRs #10–#17).
+- Runtime blotters/JSONL belong in `data/` — see [RUNTIME_DATA.md](RUNTIME_DATA.md).
+- Kill-switch alerting and autostart tooling landed via
+  [PR #2](https://github.com/aah3/kalshi_bot/pull/2). Nothing starts at logon.
 
 ## Next steps (do not reorder without operator sign-off)
 
-1. Run `green_up` prod with `risk.scope: sleeve` so operator marks cannot
-   halt the $1 sleeve (soaks 4–5 root cause).
-2. Second live bot: `config/instances/hp_sports_favorites.prod.yaml` — same
-   $1 / 1 concurrent / $5 sleeve-loss caps, isolated DB. Start only after
-   green_up stays up through a session on sleeve risk.
+1. Finish the supervised Sunday-night session; confirm both sleeves shut
+   down cleanly (~02:34 ET Monday if launched at 19:34 with 420 minutes).
+2. After stop: `.\scripts\migrate_runtime_data.ps1` for any root files still
+   locked during this change, then restart from `data/`.
 3. Raise size — only if the operator asks after both sleeves run clean.
 
 See `/cursor/stores/bc-84d340da-a959-468a-93ab-e9d74ac961ee/docs/prod-mvp-next-steps.md`

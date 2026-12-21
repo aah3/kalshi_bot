@@ -22,7 +22,7 @@ Usage:
     python scripts/cleanup_stale_trades.py                       # list + dry-run plan
     python scripts/cleanup_stale_trades.py --reconcile-stops --apply
     python scripts/cleanup_stale_trades.py --cancel T-0002 T-0004 --apply
-    python scripts/cleanup_stale_trades.py --db kalshi_bot_prod.db --reconcile-stops
+    python scripts/cleanup_stale_trades.py --db data/kalshi_bot_prod.db --reconcile-stops
 """
 
 from __future__ import annotations
