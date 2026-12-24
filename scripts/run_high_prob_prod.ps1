@@ -34,6 +34,7 @@ Set-Location $ProjectRoot
 # ── Tunables (edit here) ─────────────────────────────────────────────────────
 $StakeCents          = 100          # fixed entry stake ($1.00)
 $MinYesAsk           = 70           # implied P(YES) floor (70%)
+$MaxYesAsk           = 84           # never buy above this price
 $LimitOffset         = -2           # bid - 2c when using limit_offset entry
 $StopLossPct         = "0.10"       # 10% below entry fill
 $TakeProfitPct       = 0.25         # 25% of (entry + vig)
@@ -59,6 +60,7 @@ Write-Host ""
 Write-Host "=== HIGH_PROB PRODUCTION MICRO-PILOT ===" -ForegroundColor Yellow
 Write-Host "  Real money  |  stake=`$$([math]::Round($StakeCents / 100, 2)) per entry"
 Write-Host "  min P(YES)  |  ${MinYesAsk}c ask"
+Write-Host "  max price   |  ${MaxYesAsk}c"
 Write-Host "  entry       |  limit_offset (bid $($LimitOffset)c)"
 Write-Host "  exit        |  tp_and_stop (TP $($TakeProfitPct*100)%, stop $($StopLossPct))"
 Write-Host "  db / log    |  $($env:KALSHI_PROD_DB_PATH) / $($env:KALSHI_PROD_LOG_FILE)"
@@ -77,6 +79,7 @@ $argsList = @(
     "main.py",
     "--strategy", "high_prob",
     "--hp-min-yes-ask", "$MinYesAsk",
+    "--hp-max-yes-ask", "$MaxYesAsk",
     "--discover-min-yes-ask", "$MinYesAsk",
     "--hp-entry-mode", "limit_offset",
     "--hp-post-fill", "tp_and_stop",

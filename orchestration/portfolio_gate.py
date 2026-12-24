@@ -16,9 +16,11 @@ from __future__ import annotations
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
+
+from risk.trading_day import trading_day_start
 
 GATE_ENV = "KALSHI_PORTFOLIO_GATE"
 
@@ -131,9 +133,13 @@ def count_live_inventory(worker_dbs: dict[str, str]) -> int:
     return total
 
 
-def booked_session_pnl_cents(worker_dbs: dict[str, str]) -> int:
-    """Sum of closed/settled/stopped parent net_pnl with entry_time today (UTC date)."""
-    cutoff = datetime.now(timezone.utc).date().isoformat()
+def booked_session_pnl_cents(
+    worker_dbs: dict[str, str],
+    now: datetime | None = None,
+) -> int:
+    """Sum of closed/settled/stopped parent net_pnl entered this trading day."""
+    # Same format as the blotter's entry_time, which SQLite compares as text.
+    cutoff = trading_day_start(now).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
     total = 0
     for db_path in worker_dbs.values():
         total += _booked_pnl_since(db_path, cutoff)
@@ -191,7 +197,7 @@ def _live_inventory_count(db_path: str) -> int:
         return 0
 
 
-def _booked_pnl_since(db_path: str, cutoff_date: str) -> int:
+def _booked_pnl_since(db_path: str, cutoff: str) -> int:
     path = Path(db_path)
     if not path.is_file():
         return 0
@@ -203,7 +209,7 @@ def _booked_pnl_since(db_path: str, cutoff_date: str) -> int:
                 WHERE status IN ('closed', 'settled', 'stopped')
                   AND entry_time >= ?
                 """,
-                (cutoff_date,),
+                (cutoff,),
             ).fetchone()
         return int(row[0] if row else 0)
     except sqlite3.Error:

@@ -10,7 +10,8 @@ cfg = types.ModuleType("config")
 cfg.KELLY_DIVISOR = 4
 cfg.MAX_POSITION_CENTS = 10_000
 cfg.MIN_EDGE_TO_VIG = 0.02
-cfg.FEE_PER_CONTRACT_CENTS = 0.0
+cfg.FEE_TAKER_RATE = 0.0
+cfg.FEE_MAKER_RATE = 0.0
 sys.modules["config"] = cfg
 
 log_mod = types.ModuleType("logging_.structured_logger")

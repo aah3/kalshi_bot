@@ -78,6 +78,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
 from ingestion.market_ingestor import OrderBook
+from metrics.fees import trading_fee_cents
 from strategy.base_strategy import Signal
 
 
@@ -202,6 +203,8 @@ class ReplayEngine:
       - A GTC order that does not cross rests, and fills at its limit price once
         the opposite side of the book reaches it.
       - An IOC or market order that does not cross is dropped.
+      - Fees follow metrics/fees.py: the taker rate for orders that cross, the
+        maker rate for orders that rested.
 
     P&L: buying NO against held YES (or the reverse) closes pairs worth 100c,
     as Kalshi nets them. Contracts still held at the end are not realised; the
@@ -536,7 +539,7 @@ class ReplayEngine:
         order = RestingOrder(signal=sig, contracts=contracts, record=record)
         if crosses:
             price = self._touch(sig.ticker, sig.side.value, self._action(sig))
-            self._fill(order_id, order, price, ts_us)
+            self._fill(order_id, order, price, ts_us, is_taker=True)
         elif contracts > 0 and not self._is_ioc(sig):
             self._resting[order_id] = order
         return record
@@ -549,15 +552,17 @@ class ReplayEngine:
             del self._resting[order_id]
             order.contracts = min(order.contracts, self._order_contracts(sig))
             if order.contracts > 0:
-                self._fill(order_id, order, sig.limit_price, ts_us)
+                self._fill(order_id, order, sig.limit_price, ts_us, is_taker=False)
 
-    def _fill(self, order_id: str, order: RestingOrder, price: int, ts_us: int) -> None:
+    def _fill(
+        self, order_id: str, order: RestingOrder, price: int, ts_us: int, *, is_taker: bool,
+    ) -> None:
         """Book a fill and pass it to the circuit breaker and strategy."""
         sig, contracts = order.signal, order.contracts
         side, action   = sig.side.value, self._action(sig)
 
         book_fill = self._book_buy if action == "buy" else self._book_sell
-        pnl = book_fill(sig.ticker, side, price, contracts)
+        pnl = book_fill(sig.ticker, side, price, contracts, is_taker=is_taker)
 
         self.simulated_fills += 1
         order.record.update(
@@ -609,12 +614,14 @@ class ReplayEngine:
 
     # ── Simulated positions and P&L ───────────────────────────────────────────
 
-    def _book_buy(self, ticker: str, side: str, price: int, contracts: int) -> int | None:
+    def _book_buy(
+        self, ticker: str, side: str, price: int, contracts: int, *, is_taker: bool = True,
+    ) -> int | None:
         """
         Buy contracts. Against a held opposite side, each YES+NO pair is worth
         exactly 100c, so the pair's profit is realised now and returned.
         """
-        cost = price * contracts + int(config.FEE_PER_CONTRACT_CENTS * contracts)
+        cost = price * contracts + trading_fee_cents(price, contracts, is_taker=is_taker)
         buy  = SimPosition(side, contracts, cost)
         pos  = self._positions.get(ticker)
 
@@ -634,10 +641,12 @@ class ReplayEngine:
                 self._positions[ticker] = buy
         return pnl
 
-    def _book_sell(self, ticker: str, side: str, price: int, contracts: int) -> int:
+    def _book_sell(
+        self, ticker: str, side: str, price: int, contracts: int, *, is_taker: bool = True,
+    ) -> int:
         """Sell held contracts and return the realised P&L after fees."""
         pos = self._positions[ticker]
-        fee = int(config.FEE_PER_CONTRACT_CENTS * contracts)
+        fee = trading_fee_cents(price, contracts, is_taker=is_taker)
         pnl = price * contracts - fee - pos.release(contracts)
         if pos.contracts == 0:
             del self._positions[ticker]

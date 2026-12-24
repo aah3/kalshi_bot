@@ -43,7 +43,7 @@ COLUMNS — trades (leg level)
   contracts           INTEGER   number of contracts filled
   entry_price         INTEGER   cents (per contract)
   exit_price          INTEGER   cents — set at close/settlement
-  fees_cents          INTEGER   FEE_PER_CONTRACT_CENTS × contracts
+  fees_cents          INTEGER   entry fee, plus exit fee once closed early (metrics/fees.py)
   realised_pnl_cents  INTEGER   exit_value - entry_value - fees (set at close)
   settlement_pnl_cents INTEGER  pnl from market resolution (distinct from early exit)
   status              TEXT      "open" | "closed" | "settled" | "cancelled"
@@ -102,6 +102,7 @@ from typing import Any, Generator
 
 import config
 from logging_.structured_logger import logger
+from metrics.fees import trading_fee_cents
 
 
 # ── Schema SQL ────────────────────────────────────────────────────────────────
@@ -215,10 +216,10 @@ class LegRecord:
 
     @property
     def net_pnl(self) -> int | None:
-        pnl = self.realised_pnl_cents or self.settlement_pnl_cents
-        if pnl is None:
-            return None
-        return pnl - self.fees_cents
+        """Leg P&L. ``close_leg`` has already deducted fees from both columns."""
+        if self.realised_pnl_cents is not None:
+            return self.realised_pnl_cents
+        return self.settlement_pnl_cents
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -440,6 +441,7 @@ class Blotter:
         category:        str       = "Unknown",
         client_order_id: str       = "",
         notes:           str       = "",
+        is_taker:        bool      = True,
     ) -> str:
         """
         Record a confirmed order fill as a leg row.
@@ -447,7 +449,7 @@ class Blotter:
         Returns the leg_id ("L-NNNN").
         """
         now        = _now_iso()
-        fees       = int(config.FEE_PER_CONTRACT_CENTS * contracts)
+        fees       = trading_fee_cents(entry_price, contracts, is_taker=is_taker)
         meta_str   = json.dumps(strategy_meta or {})
         cost       = entry_price * contracts
 
@@ -519,6 +521,7 @@ class Blotter:
         close_type:  str = "exit",  # "exit" | "settlement" | "stop_loss"
         resolution:  str | None = None,  # "yes" | "no" | "void"
         notes:       str = "",
+        is_taker:    bool = True,
     ) -> int:
         """
         Mark a leg as closed. Computes and stores realised P&L.
@@ -528,6 +531,9 @@ class Blotter:
             hedge legs:  pnl = (exit_price − entry_price) × contracts − fees
             settlement:  if resolution matches side → pnl = (100 - entry_price) × contracts - fees
                          else                       → pnl = -entry_price × contracts - fees
+
+        ``fees`` is the entry fee, plus an exit fee when the leg is traded out
+        early. Kalshi charges nothing at settlement.
 
         Returns realised_pnl_cents.
         """
@@ -542,6 +548,11 @@ class Blotter:
                 return 0
 
             contracts, entry_price, fees, entry_time_str, side = leg
+            exit_fee = (
+                0 if close_type == "settlement"
+                else trading_fee_cents(exit_price, contracts, is_taker=is_taker)
+            )
+            fees += exit_fee
 
             if close_type == "settlement" and resolution:
                 # Binary settlement: contract pays 100c to winner, 0 to loser
@@ -568,6 +579,7 @@ class Blotter:
                 """
                 UPDATE trades SET
                     exit_price           = ?,
+                    fees_cents           = ?,
                     realised_pnl_cents   = ?,
                     settlement_pnl_cents = ?,
                     status               = ?,
@@ -579,6 +591,7 @@ class Blotter:
                 """,
                 (
                     exit_price,
+                    fees,
                     realised_pnl,
                     settlement_pnl,
                     leg_status,
@@ -589,6 +602,14 @@ class Blotter:
                     leg_id,
                 ),
             )
+            if exit_fee:
+                conn.execute(
+                    """
+                    UPDATE parent_trades SET total_fees_cents = total_fees_cents + ?
+                    WHERE trade_id = (SELECT parent_trade_id FROM trades WHERE leg_id = ?)
+                    """,
+                    (exit_fee, leg_id),
+                )
 
         logger.info(
             "Blotter: leg closed",

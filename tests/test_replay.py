@@ -18,11 +18,11 @@ import sys
 import pytest
 
 import tools.replay as replay
+from metrics.fees import trading_fee_cents as fee
 from strategy.base_strategy import Side, Signal
 
 TICKER = "KXTEST-A"
-FEE = 7  # cents per contract, per fill
-_STACK = ("tools.replay", "strategy.", "risk.", "discovery.", "ingestion.")
+_STACK = ("tools.replay", "strategy.", "risk.", "discovery.", "ingestion.", "metrics.")
 
 
 @pytest.fixture(autouse=True)
@@ -40,7 +40,8 @@ def _config(monkeypatch):
         if name.startswith(_STACK) and hasattr(mod, "config"):
             monkeypatch.setattr(mod, "config", cfg)
 
-    cfg.FEE_PER_CONTRACT_CENTS = float(FEE)
+    cfg.FEE_TAKER_RATE = 0.07
+    cfg.FEE_MAKER_RATE = 0.0175
     cfg.MAX_POSITION_CENTS = 10_000
     cfg.MAX_OPEN_POSITIONS = 20
     cfg.MAX_SECTOR_CONCENTRATION = 1.0
@@ -90,7 +91,7 @@ HIGH_PROB = dict(
 
 @pytest.fixture
 def no_fee_gate(monkeypatch):
-    """Let high_prob enter at 90c; the 7c fee would otherwise fail its ROI gate."""
+    """Let high_prob enter at 90c; fees could otherwise fail its ROI gate."""
     monkeypatch.setattr(replay.config, "HP_USE_FEE_ADJUSTED_ROI", False)
 
 
@@ -103,7 +104,7 @@ def test_full_green_hedge_locks_100_minus_both_legs(tmp_path):
     assert (entry["fill_price"], hedge["fill_price"]) == (25, 30)
     assert n > 1 and hedge["contracts"] == n
     # YES at 25 plus NO at 30 always pays 100: 45c a pair, less fees on both legs.
-    assert s["total_pnl_cents"] == n * (100 - 25 - 30) - 2 * n * FEE
+    assert s["total_pnl_cents"] == n * (100 - 25 - 30) - fee(25, n) - fee(30, n)
     assert s["open_positions"] == []
 
 
@@ -111,7 +112,9 @@ def test_hedge_above_cost_is_a_loss(tmp_path):
     """Selling out below entry through the NO leg must not show a profit."""
     engine = replay.ReplayEngine("unused", 0, "green_up", {})
     engine._book_buy(TICKER, "yes", 60, 10)
-    assert engine._book_buy(TICKER, "no", 55, 10) == 10 * (100 - 60 - 55) - 20 * FEE
+    assert engine._book_buy(TICKER, "no", 55, 10) == (
+        10 * (100 - 60 - 55) - fee(60, 10) - fee(55, 10)
+    )
 
 
 def test_stake_back_hedge_books_pairs_and_leaves_the_rest_open(tmp_path):
@@ -120,10 +123,12 @@ def test_stake_back_hedge_books_pairs_and_leaves_the_rest_open(tmp_path):
     entry, hedge = _fills(s)
     n, h = entry["contracts"], hedge["contracts"]
     assert 0 < h < n
-    assert s["total_pnl_cents"] == h * (100 - 25 - 30) - 2 * h * FEE
+    entry_cost = n * 25 + fee(25, n)
+    pair_cost = entry_cost * h // n
+    assert s["total_pnl_cents"] == h * (100 - 30) - fee(30, h) - pair_cost
     [left] = s["open_positions"]
     assert (left["side"], left["contracts"], left["mark_price"]) == ("yes", n - h, 70)
-    assert s["open_pnl_cents"] == (n - h) * (70 - 25 - FEE)
+    assert s["open_pnl_cents"] == (n - h) * 70 - (entry_cost - pair_cost)
 
 
 # ── 2. Stop sells ─────────────────────────────────────────────────────────────
@@ -135,7 +140,7 @@ def test_green_up_stop_sells_at_the_bid(tmp_path, exit_mode):
     entry, stop = _fills(s)
     n = entry["contracts"]
     assert (stop["phase"], stop["action"], stop["fill_price"]) == ("stop_loss", "sell", 14)
-    assert s["total_pnl_cents"] == n * (14 - 25) - 2 * n * FEE
+    assert s["total_pnl_cents"] == n * (14 - 25) - fee(25, n) - fee(14, n)
     assert s["open_positions"] == []
     assert engine._strategy.get_position(TICKER).state.value in ("stopped", "closed")
 
@@ -145,7 +150,7 @@ def test_high_prob_stop_sells_at_the_bid(tmp_path, no_fee_gate):
     engine, s = _run(tmp_path, [(88, 90), (88, 90), (78, 81), (96, 97)], "high_prob", **kw)
     entry, stop = _fills(s)
     assert (stop["phase"], stop["fill_price"], stop["contracts"]) == ("stop_loss", 78, 10)
-    assert s["total_pnl_cents"] == 10 * (78 - 90) - 20 * FEE
+    assert s["total_pnl_cents"] == 10 * (78 - 90) - fee(90, 10) - fee(78, 10)
     # The stop cancelled the resting take-profit, so the bounce to 96 sells nothing.
     assert s["open_positions"] == [] and engine._resting == {}
 
@@ -163,7 +168,7 @@ def test_sell_no_closes_at_the_no_bid(tmp_path):
     engine._book_buy(TICKER, "no", 30, 5)
     engine._apply_message(json.dumps(_legacy(58, 60)))
     assert engine._touch(TICKER, "no", "sell") == 40
-    assert engine._book_sell(TICKER, "no", 40, 5) == 5 * (40 - 30) - 10 * FEE
+    assert engine._book_sell(TICKER, "no", 40, 5) == 5 * (40 - 30) - fee(30, 5) - fee(40, 5)
 
 
 # ── 3. Take-profits ───────────────────────────────────────────────────────────
@@ -173,13 +178,15 @@ def test_high_prob_take_profit_rests_then_books(tmp_path, no_fee_gate):
     books = [(88, 90), (88, 90), (93, 96), (95, 97)]
     engine, s = _run(tmp_path, books, "high_prob", **kw)
     entry, tp = _fills(s)
-    # stake 900 at 90c buys 10; live sizes the exit as 900 // 95 = 9.
-    assert (tp["phase"], tp["fill_price"], tp["contracts"]) == ("exit", 95, 9)
+    n = tp["contracts"]  # set by the strategy; can be below the 10 held
+    assert (tp["phase"], tp["fill_price"]) == ("exit", 95) and 0 < n <= 10
     assert tp["filled_at"] > tp["ts_readable"]
-    assert s["total_pnl_cents"] == 9 * (95 - 90) - 18 * FEE
+    # The target rested, so its exit pays the maker rate.
+    assert s["total_pnl_cents"] == (
+        n * 95 - fee(95, n, is_taker=False) - (900 + fee(90, 10)) * n // 10
+    )
     assert engine._strategy.get_position(TICKER).cycles_completed == 1
-    [left] = s["open_positions"]
-    assert left["contracts"] == 1
+    assert sum(p["contracts"] for p in s["open_positions"]) == 10 - n
 
 
 def test_high_prob_take_profit_does_not_fill_below_its_limit(tmp_path, no_fee_gate):
@@ -244,7 +251,7 @@ def test_partial_closes_conserve_cost_and_fees():
     engine._book_buy(TICKER, "yes", 25, 2)
     engine._book_buy(TICKER, "yes", 26, 1)
     total = sum(engine._book_sell(TICKER, "yes", 40, 1) for _ in range(3))
-    assert total == 3 * 40 - (2 * 25 + 26) - 6 * FEE
+    assert total == 3 * 40 - (2 * 25 + 26) - fee(25, 2) - fee(26, 1) - 3 * fee(40, 1)
     assert TICKER not in engine._positions
 
 

@@ -58,6 +58,7 @@ from discovery.market_client import (
     MarketSummary,
     OrderBookSnapshot,
 )
+from metrics.fees import trading_fee_cents
 from discovery.market_math import (
     fee_adjusted_roi_if_yes_wins_pct,
     gross_roi_if_yes_wins_pct,
@@ -938,7 +939,7 @@ class MarketScreener:
                 "gross_roi_if_yes_wins_pct": round(gross, 2),
                 "fee_adjusted_roi_if_yes_wins_pct": round(net, 2),
                 "roi_if_yes_wins_pct":     round(net, 2),
-                "fee_per_contract_cents":  config.FEE_PER_CONTRACT_CENTS,
+                "fee_per_contract_cents":  trading_fee_cents(yes_ask),
                 "example_stake_usd":       getattr(config, "HP_STAKE_CENTS", 5000) / 100,
                 "entry_modes": [
                     "passive", "cross_spread", "market",

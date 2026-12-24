@@ -964,6 +964,7 @@ def _close_entry_leg_on_exit(
     exit_price: int,
     close_type: str,
     order_id:   str,
+    is_taker:   bool = True,
 ) -> bool:
     """
     Realise P&L on an early exit/stop by closing the open entry leg.
@@ -1007,6 +1008,7 @@ def _close_entry_leg_on_exit(
         entry_leg.leg_id,
         exit_price=exit_price,
         close_type=close_type,
+        is_taker=is_taker,
     )
     logger.info(
         "Blotter: entry leg closed on exit fill",
@@ -1052,6 +1054,8 @@ def on_fill_received(fill: dict[str, Any]) -> None:
         meta       = pending.get("meta") or {}
         price      = int(fill.get("price") or 0)
         contracts  = int(fill.get("contracts") or 0)
+        # Liquidity role is missing on some fills; assume the dearer taker fee.
+        is_taker   = fill.get("is_taker") is not False
         if trade_type in ("entry", "leg_1") and ticker not in _active_trades:
             trade_id = _blotter.open_trade(
                 ticker=ticker,
@@ -1070,7 +1074,8 @@ def on_fill_received(fill: dict[str, Any]) -> None:
                 # fills (T-0021 stream logged contracts: 0 while YES was live).
                 if contracts > 0:
                     exit_entry_closed = _close_entry_leg_on_exit(
-                        trade_id, ticker, price, trade_type, order_id
+                        trade_id, ticker, price, trade_type, order_id,
+                        is_taker=is_taker,
                     )
             else:
                 leg_id = _blotter.record_fill(
@@ -1082,6 +1087,7 @@ def on_fill_received(fill: dict[str, Any]) -> None:
                     entry_price=price,
                     strategy=pending.get("strategy", ""),
                     strategy_meta=meta,
+                    is_taker=is_taker,
                 )
                 logger.info(
                     "Blotter: leg recorded (fill confirmed)",
@@ -2678,7 +2684,8 @@ async def main(args: argparse.Namespace | None = None) -> None:
         tickers=tickers,
         kelly_divisor=config.KELLY_DIVISOR,
         max_drawdown_pct=config.MAX_DRAWDOWN_PCT,
-        fee_per_contract_cents=config.FEE_PER_CONTRACT_CENTS,
+        fee_taker_rate=config.FEE_TAKER_RATE,
+        fee_maker_rate=config.FEE_MAKER_RATE,
         alert_interval_seconds=ALERT_INTERVAL_SECONDS,
         monitor_interval_seconds=monitor_interval,
         ws_book_rest_fallback_seconds=config.WS_BOOK_REST_FALLBACK_SECONDS,

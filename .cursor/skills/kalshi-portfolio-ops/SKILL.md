@@ -45,7 +45,7 @@ Minimum check:
    `data/kalshi_bot_prod_gu_sports.db` or `_hp_sports.db`.
 4. Tails: `logs/portfolio_*_prod.out.log` and `data/*.jsonl` (`-Tail`, GU jsonl is huge).
 
-Gate booked P&L uses **UTC date** — after 7 PM ET it can read `$0`. Trust the blotter.
+Gate booked P&L covers trades entered since **6 AM US Eastern** and resets then. Trust the blotter.
 
 ## Leftover ENTERED after settlement
 
