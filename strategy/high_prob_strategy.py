@@ -79,6 +79,10 @@ DEFAULT_TAKE_PROFIT_OFFSET: int    = 3     # sell YES at entry + N cents
 DEFAULT_TAKE_PROFIT_PRICE: int     = 99    # hard cap for resting TP
 DEFAULT_STOP_LOSS_PCT: float       = 0.12  # exit if bid falls 12% below entry
 DEFAULT_LIMIT_OFFSET: int          = 0     # for LIMIT_OFFSET mode
+# Wait before resending a stop that was rejected or found no buyer: 0.5s, then
+# doubling. Resending on every tick floods the exchange when the book is stale.
+STOP_RETRY_BASE_SECONDS: float     = 0.5
+STOP_RETRY_MAX_SECONDS: float      = 8.0
 DEFAULT_MAX_CYCLES_PER_TICKER: int = 0     # 0 = unlimited re-entry after exit
 
 
@@ -147,6 +151,8 @@ class HighProbPosition:
     stop_loss_trigger: int = 0
     tp_order_sent: bool = False
     stop_order_sent: bool = False
+    stop_attempts_failed: int = 0
+    stop_retry_at: float = 0.0   # monotonic; no stop is sent before this
     tp_order_id: str = ""
     tp_limit_price: int = 0
     stop_order_id: str = ""
@@ -300,7 +306,7 @@ class HighProbStrategy(BaseStrategy):
             pos.stop_order_id = order_id
 
     def rollback_exit(self, ticker: str, phase: str) -> None:
-        """Allow TP/stop to retry after a failed submit or circuit-breaker reject."""
+        """Allow TP/stop to retry after an order was rejected or went unfilled."""
         pos = self._positions.get(ticker)
         if pos is None or pos.state != PositionState.EXIT_PENDING:
             return
@@ -312,6 +318,12 @@ class HighProbStrategy(BaseStrategy):
         elif phase == "stop_loss":
             pos.stop_order_sent = False
             pos.stop_order_id   = ""
+            delay = min(
+                STOP_RETRY_MAX_SECONDS,
+                STOP_RETRY_BASE_SECONDS * 2 ** min(pos.stop_attempts_failed, 10),
+            )
+            pos.stop_attempts_failed += 1
+            pos.stop_retry_at = time.monotonic() + delay
             if pos.tp_order_id:
                 pos.state = PositionState.EXIT_PENDING
             else:
@@ -625,6 +637,10 @@ class HighProbStrategy(BaseStrategy):
             PostFillMode.TAKE_PROFIT_AND_STOP,
         )
 
+        # At or below the stop, only the stop may go out: a new take-profit would
+        # just have to be cancelled again.
+        breached = emit_stop and best_bid <= pos.stop_loss_trigger
+
         best_ask = tick.get("best_ask")
         if best_ask is None:
             return None  # caller should pass normalize_tick_sides output
@@ -632,7 +648,7 @@ class HighProbStrategy(BaseStrategy):
         # Resting take-profit: always GTC. The target is normally above the bid,
         # so an IOC (cross_spread / market exit modes) would expire unfilled and
         # leave a dead order id for the stop to cancel.
-        if emit_tp and not pos.tp_order_sent:
+        if emit_tp and not breached and not pos.tp_order_sent:
             tp_price = pos.take_profit_price
             if (
                 self._tp_style == TakeProfitStyle.AT_ASK
@@ -651,7 +667,11 @@ class HighProbStrategy(BaseStrategy):
             )
 
         # Stop: sell when bid breaches trigger (cancels resting TP if on book)
-        if emit_stop and not pos.stop_order_sent and best_bid <= pos.stop_loss_trigger:
+        if (
+            breached
+            and not pos.stop_order_sent
+            and time.monotonic() >= pos.stop_retry_at
+        ):
             cancel_id = pos.tp_order_id or None
             if cancel_id:
                 pos.tp_order_id    = ""

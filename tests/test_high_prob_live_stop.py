@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -31,6 +32,8 @@ class FakeExchange:
         self.cancels: list[str] = []
         self.live: set[str] = set()
         self.missing_orders: set[str] = set()
+        self.stop_misses = 0         # next N stops find no buyer
+        self.omit_fill_count = False
         self.cancel_down = False     # network / rate-limit failure
         self._open_orders: dict[str, dict] = {}
 
@@ -48,8 +51,14 @@ class FakeExchange:
             return {"order_id": oid, "status": "resting", "fill_count": 0,
                     "remaining_count": contracts}
         filled = meta["action"] == "buy" or sig.limit_price <= self.bid
-        return {"order_id": oid, "status": "executed" if filled else "canceled",
-                "fill_count": contracts if filled else 0, "remaining_count": 0}
+        if meta["phase"] == "stop_loss" and self.stop_misses > 0:
+            self.stop_misses -= 1
+            filled = False
+        order = {"order_id": oid, "status": "executed" if filled else "canceled",
+                 "fill_count": contracts if filled else 0, "remaining_count": 0}
+        if self.omit_fill_count:
+            del order["fill_count"]
+        return order
 
     async def cancel_order(self, order_id, ticker=None):
         self.cancels.append(order_id)
@@ -105,6 +114,18 @@ def exchange(monkeypatch):
     return ex
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """Controls the strategy's clock, so retry delays need no real waiting."""
+    from strategy import high_prob_strategy
+
+    now = SimpleNamespace(t=1000.0)
+    monkeypatch.setattr(
+        high_prob_strategy, "time", SimpleNamespace(monotonic=lambda: now.t),
+    )
+    return now
+
+
 def _ticks(ex, *books):
     async def go():
         for bid, ask in books:
@@ -158,3 +179,47 @@ def test_stop_never_sells_more_than_it_holds(exchange):
     _enter(exchange)
     _ticks(exchange, (35, 37))
     assert exchange.sent[-1] == ("stop_loss", "ioc", 35, 1)
+
+
+def test_unfilled_stop_is_resent_at_the_new_bid(exchange, clock):
+    _enter(exchange)
+    exchange.stop_misses = 1
+    _ticks(exchange, (60, 62))
+    assert main._pending_orders.keys() == {"o1", "o2"}  # the dead stop is not tracked
+    clock.t += 0.5
+    _ticks(exchange, (55, 57), (55, 57))
+    assert exchange.sent[2:] == [("stop_loss", "ioc", 60, 1), ("stop_loss", "ioc", 55, 1)]
+
+
+def test_stop_resends_back_off(exchange, clock):
+    _enter(exchange)
+    exchange.stop_misses = 100
+    sent_at = []
+    for _ in range(400):  # 40 seconds of ticks, 10 per second
+        before = len(exchange.sent)
+        _ticks(exchange, (60, 62))
+        if len(exchange.sent) > before:
+            sent_at.append(round(clock.t - 1000, 1))
+        clock.t += 0.1
+    gaps = [b - a for a, b in zip(sent_at, sent_at[1:])]
+    assert gaps == pytest.approx([0.5, 1, 2, 4, 8, 8, 8, 8], abs=0.11)
+    # The take-profit is not posted again below the stop.
+    assert exchange.phases().count("exit") == 1
+
+
+def test_take_profit_returns_if_the_price_recovers(exchange, clock):
+    _enter(exchange)
+    exchange.stop_misses = 1
+    _ticks(exchange, (60, 62), (74, 76))
+    assert exchange.sent[-1] == ("exit", "gtc", 94, 1)
+
+
+@pytest.mark.parametrize("omit_fill_count", [False, True])
+def test_stop_is_not_resent_unless_zero_fill_is_confirmed(exchange, clock, omit_fill_count):
+    _enter(exchange)
+    exchange.omit_fill_count = omit_fill_count
+    exchange.stop_misses = 1 if omit_fill_count else 0
+    _ticks(exchange, (60, 62))
+    clock.t += 60
+    _ticks(exchange, (55, 57))
+    assert exchange.phases().count("stop_loss") == 1
