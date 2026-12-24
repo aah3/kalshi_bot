@@ -70,3 +70,14 @@ limit. If a blotter cannot be read, new entries are blocked. Sleeve blotters are
 - Bounce a worker only when in-memory strategy state is stuck
   (`ENTERED` after settlement already closed the blotter) **and** the
   blotter is actually flat for that ticker.
+
+## Restarts and crashes
+
+- `<db>.lock` allows one worker per database. A second one exits. The lock goes
+  away with the process, so never delete the file to "unblock" a start.
+- The worker's database also holds `bot_orders` and `bot_fills`. On startup the
+  worker cancels its own orders left by an earlier run and books fills it missed.
+  Orders the operator placed are not in the journal and are never touched.
+- "Kalshi holds less than the blotter says" means the position was not restored.
+  The worker opens nothing new until that blotter row is closed or settled.
+- Workers are not restarted after a crash. The supervisor prints which one exited.
