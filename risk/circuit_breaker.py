@@ -15,8 +15,9 @@ Three independent checks — ANY breach triggers the kill switch:
 When tripped, the circuit breaker:
     - Sets self.is_tripped = True
     - Emits a RISK_BREACH log entry
-    - Calls the registered kill_switch coroutine (cancels all orders)
-    - Freezes further approvals until manually reset (or process restart)
+    - Calls the registered kill_switch coroutine (cancels resting entries)
+    - Rejects entries until manually reset (or process restart). Hedges, stops
+      and take-profits still pass, so open positions stay managed.
 """
 
 import asyncio
@@ -75,7 +76,9 @@ class CircuitBreaker:
         """
         self._kill_switch      = kill_switch
         self._booked_pnl       = booked_pnl
+        self._kill_task: asyncio.Task | None = None
         self.is_tripped        = False
+        self.portfolio_halt    = False   # tripped by the supervisor, not by us
 
         # P&L tracking
         self._peak_equity      = 0           # highest total portfolio value seen (cents)
@@ -108,8 +111,11 @@ class CircuitBreaker:
 
         Returns True if the signal is safe to send to the execution manager.
         Returns False (and may trip the breaker) if any limit is breached.
+        Limits stop new entries only: blocking an exit would add risk.
         """
-        if self.is_tripped:
+        phase = (signal.meta or {}).get("phase", "entry")
+        is_entry = phase in ("entry", "leg_1")
+        if self.is_tripped and is_entry:
             logger.warning("Circuit breaker is tripped — rejecting signal", ticker=signal.ticker)
             return False
 
@@ -124,13 +130,12 @@ class CircuitBreaker:
             signal.size_cents = config.MAX_POSITION_CENTS  # clamp rather than reject
 
         # Check 2: max open positions
-        if len(self._positions) >= config.MAX_OPEN_POSITIONS:
+        if is_entry and len(self._positions) >= config.MAX_OPEN_POSITIONS:
             logger.warning("MAX_OPEN_POSITIONS reached — rejecting signal", ticker=signal.ticker)
             return False
 
         # Check 3: sector concentration (entries only; hedges/stops always pass)
-        phase = (signal.meta or {}).get("phase", "entry")
-        if phase in ("entry", "leg_1"):
+        if is_entry:
             sector = self._resolve_signal_sector(signal)
             portfolio_total = self._total_exposure()
             if portfolio_total > 0:
@@ -150,7 +155,7 @@ class CircuitBreaker:
         # Check 4: drawdown (evaluated separately, always)
         self._check_drawdown()
 
-        return not self.is_tripped
+        return not (self.is_tripped and is_entry)
 
     def record_fill(self, fill: dict[str, Any]) -> None:
         """Update position state when a fill arrives from the exchange."""
@@ -271,10 +276,17 @@ class CircuitBreaker:
             pos.mark_to_market(current_price)
         self._check_drawdown()
 
+    def halt_for_portfolio(self, reason: str) -> None:
+        """Trip because the supervisor stopped buying across all workers."""
+        if not self.is_tripped:
+            self.portfolio_halt = True
+            self._trip("portfolio halt", detail=reason)
+
     def reset(self) -> None:
         """Manually reset the circuit breaker after investigating a breach."""
         logger.warning("Circuit breaker manually reset")
         self.is_tripped = False
+        self.portfolio_halt = False
 
     def set_owned_tickers(self, tickers: set[str] | frozenset[str] | None) -> None:
         """Restrict sleeve session-loss to these blotter/strategy tickers."""
@@ -392,7 +404,8 @@ class CircuitBreaker:
             return
         self.is_tripped = True
         logger.risk_breach(reason, **fields)
-        asyncio.create_task(self._kill_switch())
+        # Keep a reference: asyncio may drop a task nobody holds.
+        self._kill_task = asyncio.create_task(self._kill_switch())
 
     def _refresh_daily_pnl(self) -> None:
         """

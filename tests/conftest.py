@@ -40,6 +40,8 @@ for _key, _val in (
     ("KALSHI_LOG_CONSOLE", "false"),
 ):
     os.environ[_key] = _val
+# Tests must never send a real phone alert, whatever .env holds.
+os.environ["KALSHI_NTFY_TOPIC"] = ""
 
 import pytest
 

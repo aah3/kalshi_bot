@@ -98,16 +98,43 @@ See chat/plan notes for full CLI 1:1 maps. Core blocks:
   exits immediately after tripping.
 - `scripts/watch_kill_switch.ps1` polls that sentinel (plus a log-tail
   fallback) and alerts the operator (console banner + beep). It is
-  read-only with respect to the trading process: cancellation already
-  happened inside `ExecutionManager.cancel_all_orders()` before the
-  watcher ever sees the alert, and it never calls `Stop-Process` or
-  flattens positions.
+  read-only with respect to the trading process: it never calls
+  `Stop-Process` or flattens positions.
+- A tripped breaker stops buying for good. The worker cancels its resting
+  entries, keeps managing exits, and shuts down once it holds nothing.
 - **Only register autostart when the operator explicitly asks** for an
   unattended overnight soak, and only after an attended session has passed
   on the current code. `register_autostart.ps1` refuses to run without
   `-Confirm` for exactly this reason. Unregister with
   `unregister_autostart.ps1` when the soak is done or before shipping
   further changes.
+
+## Phone alerts
+
+`risk/push_alert.py` sends alerts through [ntfy](https://ntfy.sh). They are off
+until `KALSHI_NTFY_TOPIC` is set.
+
+1. Install the ntfy app on your phone.
+2. Run `python -m risk.push_alert --new-topic`. Add the line it prints to `.env`.
+3. In the app, subscribe to that topic. On Android, allow it to override Do Not
+   Disturb if you want alerts at night.
+4. Run `python -m risk.push_alert --test` and check that your phone gets it.
+
+Anyone who knows the topic can read its messages, so keep it out of git.
+Messages never carry tickers, sizes, P&L or account details.
+
+| Alert | Sent by |
+|--------|----------|
+| Buying stopped (loss limit reached, or limits could not be checked) | supervisor or worker |
+| A strategy crashed, or did not stop when told to | supervisor |
+| The supervisor crashed | supervisor |
+| The bot went silent for 30 minutes (PC off, asleep or offline) | ntfy, unless the supervisor checks in |
+| No live prices for 5 minutes, and when they return | worker |
+| A position the bot is not managing, or a worker stuck starting | worker |
+
+The silence alert needs the portfolio supervisor. It checks in every 10 minutes,
+144 of the 250 messages a day that ntfy.sh allows for free. A normal stop sends
+nothing.
 
 ## Phase 2 (portfolio supervisor)
 
@@ -123,7 +150,8 @@ python -m orchestration.supervisor --portfolio config/portfolios/sports.prod.yam
 | Workers | Enabled YAML paths in `workers[]`, isolated DB/log, staggered spawn (default 3s) to reduce API 429s |
 | Shared gate | `KALSHI_PORTFOLIO_GATE` sqlite. `check_entry_allowed` blocks **new entries** when portfolio concurrent or booked session loss is hit, or when `pause_entries` is set. Hedges/stops still run |
 | Schedule | `schedule.windows` (timezone + weekday + HH:MM, midnight wrap OK). Empty/null = always on once launched. `stop_new_entries_at` pauses entries until window `stop` |
-| Halt | Portfolio daily-loss or window end → cooperative SIGINT / CTRL_BREAK on children. **Does not flatten.** `runtime.restart: never` |
+| Loss-limit halt | No more buying until you start the supervisor again. Workers cancel resting entries, keep managing exits, and each stops once it holds nothing. The same happens if the limits cannot be checked 5 times in a row |
+| Stop | Window end or operator stop → cooperative SIGINT / CTRL_BREAK on children. **Does not flatten.** `runtime.restart: never` |
 | Solo workers | Unchanged. No gate env → fail-open |
 
 Do not register this as at-logon autostart unless the operator explicitly asks after an attended session on the current code.

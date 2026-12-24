@@ -52,8 +52,8 @@ Get-Content logs\portfolio_hp_sports_favorites_prod.out.log -Tail 25
 ```
 
 `--status` does not spawn workers. `pause_entries` blocks **new entries**
-only; hedges and stops still run. `halt` means the supervisor should be
-shutting workers down. Booked session loss on the gate covers everything
+only; hedges and stops still run. `halt` means buying has stopped until the
+supervisor is started again; workers manage their exits and stop once flat. Booked session loss on the gate covers everything
 **sold or settled** since 6 AM US Eastern, whenever it was entered. The
 per-worker circuit breaker resets at the same hour (`risk/trading_day.py`) and
 reads the same blotter figure, so restarting a worker does not reset its loss
