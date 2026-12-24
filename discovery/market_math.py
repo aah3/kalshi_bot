@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 
 import config
+from metrics.fees import trading_fee_cents
 
 
 def gross_roi_if_yes_wins_pct(yes_ask_cents: int) -> float:
@@ -27,6 +28,9 @@ def fee_adjusted_roi_if_yes_wins_pct(
     """
     Net ROI if YES wins after Kalshi entry (and optional exit) fees.
 
+    Fees default to the one-contract taker fee at the ask. The exit is assumed
+    to pay the same fee as the entry.
+
     Hold-to-settlement (default):
         net_profit = (100 - ask) - entry_fee
         cost       = ask + entry_fee
@@ -41,7 +45,7 @@ def fee_adjusted_roi_if_yes_wins_pct(
     fee = (
         fee_per_contract_cents
         if fee_per_contract_cents is not None
-        else config.FEE_PER_CONTRACT_CENTS
+        else trading_fee_cents(yes_ask_cents)
     )
     exit_fee = fee if round_trip_fees else 0.0
     net_profit = (100 - yes_ask_cents) - fee - exit_fee

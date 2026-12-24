@@ -40,10 +40,19 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
 from metrics.blotter import Blotter
+from metrics.fees import trading_fee_cents
 from metrics.performance import PerformanceAnalytics
 
 
 # ── Report builder ────────────────────────────────────────────────────────────
+
+def _expected_leg_fees_cents(leg) -> int:
+    """Taker fee to open the leg, plus one to close it if it was traded out."""
+    fees = trading_fee_cents(leg.entry_price, leg.contracts)
+    if leg.status in ("closed", "stopped") and leg.exit_price is not None:
+        fees += trading_fee_cents(leg.exit_price, leg.contracts)
+    return fees
+
 
 def build_report(blotter: Blotter, perf: PerformanceAnalytics, days: int, date: str | None) -> dict:
     """
@@ -105,9 +114,14 @@ def build_report(blotter: Blotter, perf: PerformanceAnalytics, days: int, date: 
     open_at_risk = sum(t["total_cost_cents"] for t in open_t)
 
     # ── Fee reconciliation ────────────────────────────────────────────────────
-    fee_rate = config.FEE_PER_CONTRACT_CENTS
+    # Re-derives taker fees from each leg's prices, so rows booked under an
+    # older fee assumption show up as a discrepancy.
     total_contracts = sum(t.total_contracts for t in all_done)
-    expected_fees   = int(fee_rate * total_contracts)
+    expected_fees   = sum(
+        _expected_leg_fees_cents(leg)
+        for t in all_done
+        for leg in blotter.get_legs_for_trade(t.trade_id)
+    )
     fee_discrepancy = total_fees - expected_fees
 
     return {
@@ -138,13 +152,14 @@ def build_report(blotter: Blotter, perf: PerformanceAnalytics, days: int, date: 
         # ── Fees ──────────────────────────────────────────────────────────────
         "fees": {
             "total_contracts_traded": total_contracts,
-            "fee_per_contract_cents": fee_rate,
+            "fee_taker_rate":         config.FEE_TAKER_RATE,
             "expected_fees_usd":      round(expected_fees / 100, 2),
             "recorded_fees_usd":      round(total_fees / 100, 2),
             "discrepancy_cents":      fee_discrepancy,
             "note": (
                 "Discrepancy > 0 means more fees were recorded than expected. "
-                "Check for partial fills recorded at wrong contract counts."
+                "Check for trades booked before the price-based fee formula, "
+                "maker fills, or partial fills recorded at wrong contract counts."
                 if abs(fee_discrepancy) > 10
                 else "Fees reconcile correctly."
             ),
@@ -276,7 +291,7 @@ def print_report(report: dict) -> None:
     # ── Fees ──────────────────────────────────────────────────────────────────
     print(f"\n  FEE RECONCILIATION")
     print(f"  {'Contracts traded:':<35} {fees['total_contracts_traded']}")
-    print(f"  {'Fee rate:':<35} {fees['fee_per_contract_cents']}c / contract")
+    print(f"  {'Taker fee rate:':<35} {fees['fee_taker_rate']} x P x (1-P) / contract")
     print(f"  {'Expected fees:':<35} ${fees['expected_fees_usd']:.2f}")
     print(f"  {'Recorded fees:':<35} ${fees['recorded_fees_usd']:.2f}")
     disc = fees["discrepancy_cents"]

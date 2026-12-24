@@ -75,6 +75,7 @@ from typing import Any
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
+from metrics.fees import trading_fee_cents
 
 
 # ── Recorder ──────────────────────────────────────────────────────────────────
@@ -488,7 +489,10 @@ class ReplayEngine:
                     pnl = (fill_price - pos["entry_price"]) * pos["contracts"]
                 else:
                     pnl = (pos["entry_price"] - fill_price) * pos["contracts"]
-                pnl -= int(config.FEE_PER_CONTRACT_CENTS * (pos["contracts"] + contracts))
+                pnl -= (
+                    trading_fee_cents(pos["entry_price"], pos["contracts"])
+                    + trading_fee_cents(fill_price, contracts)
+                )
                 self.total_pnl_cents += pnl
                 fill_record["simulated_pnl_cents"] = pnl
                 fill_record["simulated_pnl_usd"]   = round(pnl / 100, 2)

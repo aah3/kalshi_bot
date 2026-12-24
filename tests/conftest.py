@@ -44,9 +44,11 @@ for _key, _val in (
 import pytest
 
 _CONFIG_CONSUMER_MODULES = (
+    "metrics.fees",
     "discovery.market_math",
     "discovery.ticker_selector",
     "discovery.discovery_presets",
+    "strategy.factory",
     "strategy.high_prob_strategy",
     "strategy.green_up_strategy",
     "strategy.mean_reversion_strategy",

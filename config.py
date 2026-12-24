@@ -189,8 +189,16 @@ RATE_LIMIT_INITIAL_BACKOFF_SECONDS: float = 1.0
 
 # ─── Fees ─────────────────────────────────────────────────────────────────────
 
-FEE_PER_CONTRACT_CENTS: float = float(os.getenv("KALSHI_FEE_PER_CONTRACT_CENTS", "7.0"))
-FEE_MAKER_REBATE_CENTS: float = 0.0
+# Coefficients in Kalshi's fee formula: rate × contracts × P × (1 - P).
+# See metrics/fees.py for the source and rounding.
+FEE_TAKER_RATE: float = float(os.getenv("KALSHI_FEE_TAKER_RATE", "0.07"))
+FEE_MAKER_RATE: float = float(os.getenv("KALSHI_FEE_MAKER_RATE", "0.0175"))
+if os.getenv("KALSHI_FEE_PER_CONTRACT_CENTS"):
+    print(
+        "[CONFIG] KALSHI_FEE_PER_CONTRACT_CENTS is no longer used and is ignored. "
+        "Fees now follow Kalshi's price-based formula (KALSHI_FEE_TAKER_RATE / "
+        "KALSHI_FEE_MAKER_RATE)."
+    )
 
 # ─── Kelly / Position Sizing ──────────────────────────────────────────────────
 

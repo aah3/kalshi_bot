@@ -48,6 +48,9 @@ universe:
 
 strategy_params:
   hp_min_yes_ask: 70
+  # Operator choice: do not buy favorites above 84c. The ROI gate alone would
+  # allow up to 96c.
+  hp_max_yes_ask: 84
   hp_entry_mode: cross_spread
   hp_exit_mode: cross_spread
   hp_post_fill: tp_and_stop
