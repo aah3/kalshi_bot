@@ -197,12 +197,18 @@ def test_high_prob_take_profit_does_not_fill_below_its_limit(tmp_path, no_fee_ga
     assert len(engine._resting) == 1
 
 
-def test_ioc_take_profit_above_the_bid_never_rests(tmp_path, no_fee_gate):
-    """cross_spread exits are sent IOC, so an unreached target is gone."""
-    kw = {**HIGH_PROB, "hp_exit_mode": "cross_spread", "hp_post_fill": "resting_take_profit"}
-    engine, s = _run(tmp_path, [(88, 90), (88, 90), (96, 97)], "high_prob", **kw)
-    assert [f["phase"] for f in _fills(s)] == ["entry"]
+def test_ioc_sell_above_the_bid_never_rests():
+    engine = replay.ReplayEngine("unused", 0, "high_prob", {})
+    engine._book_buy(TICKER, "yes", 90, 10)
+    engine._apply_message(json.dumps(_legacy(88, 90)))
+    sig = Signal(
+        ticker=TICKER, side=Side.YES, size_cents=950, limit_price=95,
+        edge=0, edge_to_vig=0, confidence=0, strategy="t",
+        meta={"action": "sell", "phase": "exit", "time_in_force": "ioc"},
+    )
+    assert engine._submit(sig, 0)["filled"] is False
     assert engine._resting == {}
+    assert engine._positions[TICKER].contracts == 10
 
 
 # ── Fill simulation and bookkeeping ───────────────────────────────────────────
