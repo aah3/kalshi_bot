@@ -53,10 +53,11 @@ Get-Content logs\portfolio_hp_sports_favorites_prod.out.log -Tail 25
 
 `--status` does not spawn workers. `pause_entries` blocks **new entries**
 only; hedges and stops still run. `halt` means the supervisor should be
-shutting workers down. Booked session loss on the gate covers trades
-**entered** since 6 AM US Eastern, so a trade entered before 6 AM is not counted
-even if it closes later. The per-worker circuit breaker resets at the same hour
-(`risk/trading_day.py`). Sleeve blotters are the source of truth for P&L.
+shutting workers down. Booked session loss on the gate covers everything
+**sold or settled** since 6 AM US Eastern, whenever it was entered. The
+per-worker circuit breaker resets at the same hour (`risk/trading_day.py`) and
+reads the same blotter figure, so restarting a worker does not reset its loss
+limit. If a blotter cannot be read, new entries are blocked. Sleeve blotters are the source of truth for P&L.
 
 ## Hard rules
 

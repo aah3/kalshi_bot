@@ -21,7 +21,7 @@ workers:
 
 risk:
   # Booked P&L across worker blotters (closed/settled/stopped),
-  # entered this trading day (6 AM to 6 AM US Eastern).
+  # closed this trading day (6 AM to 6 AM US Eastern), whenever entered.
   daily_loss_limit_cents: 500
   # Live inventory across workers (leftover open contracts count).
   max_concurrent_positions: 2

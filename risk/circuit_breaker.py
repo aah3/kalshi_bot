@@ -22,6 +22,7 @@ When tripped, the circuit breaker:
 import asyncio
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Callable, Coroutine
 
 import config
@@ -63,14 +64,27 @@ class CircuitBreaker:
     before reaching the execution manager.
     """
 
-    def __init__(self, kill_switch: KillSwitchCallback) -> None:
+    def __init__(
+        self,
+        kill_switch: KillSwitchCallback,
+        booked_pnl: Callable[[datetime], int] | None = None,
+    ) -> None:
+        """
+        ``booked_pnl(since)`` returns the P&L the blotter booked since a time.
+        It survives a restart, which the in-memory counter does not.
+        """
         self._kill_switch      = kill_switch
+        self._booked_pnl       = booked_pnl
         self.is_tripped        = False
 
         # P&L tracking
         self._peak_equity      = 0           # highest total portfolio value seen (cents)
         self._realised_pnl     = 0           # cumulative P&L this session
         self._daily_pnl        = 0           # resets at start of each trading day
+        self._booked_today     = 0           # blotter's loss today (0 if a gain)
+        # As of the last sync, to match the marks: a position sold since then is
+        # still marked, so adding its booked loss would count it twice.
+        self._booked_at_sync   = 0
         self._day_start        = trading_day_start()
         self._session_start_equity: int | None = None  # set on first portfolio sync
         self._last_portfolio_equity: int | None = None  # from last sync_from_portfolio
@@ -225,6 +239,8 @@ class CircuitBreaker:
             self._session_start_equity = equity - session_total
 
         self._last_portfolio_equity = equity
+        self._refresh_daily_pnl()
+        self._booked_at_sync = self._booked_today
         self._refresh_sleeve_session_pnl(scoped)
         self._check_drawdown()
 
@@ -243,7 +259,7 @@ class CircuitBreaker:
         else:
             pnl = (pos.entry_price - exit_price) * (pos.size_cents // max(100 - pos.entry_price, 1))
 
-        self._refresh_daily_pnl()   # roll the day first so this close is kept
+        self._roll_day()   # roll the day first so this close is kept
         self._realised_pnl += pnl
         self._daily_pnl    += pnl
         self._check_drawdown()   # evaluate daily loss limit after every close
@@ -314,7 +330,7 @@ class CircuitBreaker:
             self._sleeve_start_unrl = sleeve_unrl
         self._sleeve_session_pnl = (
             sleeve_unrl - self._sleeve_start_unrl
-        ) + self._daily_pnl
+        ) + min(self._daily_pnl, self._booked_at_sync)
 
     def _session_pnl(self, account_equity: int) -> int | None:
         if self._risk_scope() == "sleeve":
@@ -323,7 +339,7 @@ class CircuitBreaker:
             sleeve_unrl = sum(int(p.unrealised_pnl or 0) for p in self._positions.values())
             self._sleeve_session_pnl = (
                 sleeve_unrl - self._sleeve_start_unrl
-            ) + self._daily_pnl
+            ) + min(self._daily_pnl, self._booked_at_sync)
             return self._sleeve_session_pnl
         if self._session_start_equity is None:
             return None
@@ -362,10 +378,11 @@ class CircuitBreaker:
             )
             return
 
-        if self._daily_pnl < -config.DAILY_LOSS_LIMIT_CENTS:
+        daily_pnl = min(self._daily_pnl, self._booked_today)
+        if daily_pnl < -config.DAILY_LOSS_LIMIT_CENTS:
             self._trip(
                 reason="daily loss limit exceeded",
-                daily_pnl=self._daily_pnl,
+                daily_pnl=daily_pnl,
                 limit=-config.DAILY_LOSS_LIMIT_CENTS,
                 risk_scope=self._risk_scope(),
             )
@@ -378,8 +395,28 @@ class CircuitBreaker:
         asyncio.create_task(self._kill_switch())
 
     def _refresh_daily_pnl(self) -> None:
+        """
+        Roll the day and read the blotter's P&L for it.
+
+        Limits use the worse of the two counts: ours is an estimate from marks
+        and starts at 0 after a restart; the blotter has real fills and fees
+        but can lag a settlement.
+        """
+        self._roll_day()
+        if self._booked_pnl is None:
+            return
+        try:
+            booked = self._booked_pnl(self._day_start)
+        except Exception as exc:
+            logger.error(f"Could not read booked P&L — using own count: {exc!r}")
+            return
+        self._booked_today = min(booked, 0)
+
+    def _roll_day(self) -> None:
         """Reset daily P&L counter if we've crossed into a new trading day."""
         today = trading_day_start()
         if today > self._day_start:
             self._daily_pnl = 0
+            self._booked_today = 0
+            self._booked_at_sync = 0
             self._day_start = today

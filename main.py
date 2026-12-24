@@ -2605,7 +2605,9 @@ async def main(args: argparse.Namespace | None = None) -> None:
         if leftover not in _session_tickers:
             _session_tickers.append(leftover)
     calculator       = MetricsCalculator(_store)
-    _circuit_breaker = CircuitBreaker(kill_switch=kill_switch)
+    _circuit_breaker = CircuitBreaker(
+        kill_switch=kill_switch, booked_pnl=_blotter.booked_pnl_since
+    )
     _execution       = ExecutionManager(credentials, rate_limiter)
 
     # Clear any kill-switch alert left over from a previous session so a

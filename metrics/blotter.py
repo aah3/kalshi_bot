@@ -102,6 +102,7 @@ from typing import Any, Generator
 
 import config
 from logging_.structured_logger import logger
+from metrics.booked_pnl import BOOKED_PNL_SQL
 from metrics.fees import trading_fee_cents
 
 
@@ -948,6 +949,12 @@ class Blotter:
                 (cutoff,),
             ).fetchall()
         return [_summary_row(r) for r in rows]
+
+    def booked_pnl_since(self, cutoff: datetime) -> int:
+        """P&L (cents) of everything sold or settled at or after ``cutoff``."""
+        cutoff_iso = cutoff.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+        with self._conn() as conn:
+            return int(conn.execute(BOOKED_PNL_SQL, (cutoff_iso,)).fetchone()[0])
 
     def open_positions_summary(self) -> list[dict]:
         """Parent trades still awaiting settlement (open entry and/or hedged)."""

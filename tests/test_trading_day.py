@@ -77,13 +77,14 @@ def worker_dbs(tmp_path):
         path = tmp_path / f"{name}.db"
         conn = sqlite3.connect(path)
         conn.execute(
-            "CREATE TABLE parent_trades (status TEXT, net_pnl_cents INTEGER, entry_time TEXT)"
+            "CREATE TABLE trades (status TEXT, realised_pnl_cents INTEGER,"
+            " settlement_pnl_cents INTEGER, exit_time TEXT)"
         )
-        for entry, pnl in rows:
-            stamp = _et(entry).astimezone(timezone.utc).strftime(
+        for closed, pnl in rows:
+            stamp = _et(closed).astimezone(timezone.utc).strftime(
                 "%Y-%m-%dT%H:%M:%S.%f+00:00"
             )
-            conn.execute("INSERT INTO parent_trades VALUES ('stopped', ?, ?)", (pnl, stamp))
+            conn.execute("INSERT INTO trades VALUES ('stopped', ?, NULL, ?)", (pnl, stamp))
         conn.commit()
         conn.close()
         dbs[name] = str(path)
@@ -102,14 +103,15 @@ def test_gate_counts_the_whole_trading_day(worker_dbs, now, pnl):
     assert booked_session_pnl_cents(worker_dbs, now=_et(now)) == pnl
 
 
-def test_gate_includes_an_entry_exactly_at_the_reset(tmp_path):
+def test_gate_includes_a_close_exactly_at_the_reset(tmp_path):
     path = tmp_path / "a.db"
     conn = sqlite3.connect(path)
     conn.execute(
-        "CREATE TABLE parent_trades (status TEXT, net_pnl_cents INTEGER, entry_time TEXT)"
+        "CREATE TABLE trades (status TEXT, realised_pnl_cents INTEGER,"
+            " settlement_pnl_cents INTEGER, exit_time TEXT)"
     )
     conn.execute(
-        "INSERT INTO parent_trades VALUES ('closed', -10, '2026-12-20T11:00:00.000000+00:00')"
+        "INSERT INTO trades VALUES ('settled', NULL, -10, '2026-12-20T11:00:00.000000+00:00')"
     )
     conn.commit()
     conn.close()
@@ -183,3 +185,85 @@ def test_breaker_rolls_the_day_before_checking_sleeve_loss(breaker):
         assert not cb.is_tripped
 
     asyncio.run(_run())
+
+
+@pytest.fixture
+def blotter(tmp_path):
+    from metrics.blotter import Blotter
+
+    return Blotter(db_path=str(tmp_path / "b.db"))
+
+
+def _lose_in_blotter(blotter, cents: int) -> str:
+    trade = blotter.open_trade(ticker="T")
+    leg = blotter.record_fill(trade, "o", "yes", "entry", contracts=1, entry_price=50)
+    blotter.close_leg(leg, exit_price=50 - cents, close_type="stop_loss")
+    blotter.close_trade(trade)
+    return trade
+
+
+def _shift_entry_back_two_days(blotter) -> None:
+    with blotter._conn() as conn:
+        for table in ("trades", "parent_trades"):
+            conn.execute(f"UPDATE {table} SET entry_time = '2020-01-01T00:00:00.000000+00:00'")
+
+
+def test_a_loss_counts_on_the_day_it_closes_not_the_day_it_was_entered(blotter):
+    _lose_in_blotter(blotter, 40)
+    _shift_entry_back_two_days(blotter)
+    assert booked_session_pnl_cents({"a": blotter._db_path}) < -40  # loss plus fees
+    assert blotter.booked_pnl_since(trading_day_start()) < -40
+
+
+def test_loss_limit_survives_a_restart(monkeypatch, blotter):
+    monkeypatch.setattr(circuit_breaker.config, "DAILY_LOSS_LIMIT_CENTS", 40)
+    _lose_in_blotter(blotter, 45)
+
+    async def _kill_switch() -> None:
+        return None
+
+    async def _run():
+        fresh = circuit_breaker.CircuitBreaker(_kill_switch, blotter.booked_pnl_since)
+        fresh._check_drawdown()
+        assert fresh.is_tripped
+
+    asyncio.run(_run())
+
+
+def test_a_sold_position_is_not_counted_twice(breaker):
+    """Booked at once, but still marked until the next portfolio sync."""
+    cb, _ = breaker
+    booked = {"pnl": 0}
+    cb._booked_pnl = lambda _since: booked["pnl"]
+
+    async def _run():
+        cb._sleeve_start_unrl = 0
+        cb._positions["T"] = circuit_breaker.Position(
+            ticker="T", sector="Sports", size_cents=15_000,
+            entry_price=50, current_price=49, side="yes", unrealised_pnl=-300,
+        )
+        booked["pnl"] = -310          # the stop filled
+        cb._check_drawdown()
+        assert not cb.is_tripped      # -310, not -610
+        cb.record_close("T", exit_price=49)
+        cb._check_drawdown()
+        assert not cb.is_tripped
+
+    asyncio.run(_run())
+
+
+def test_unreadable_blotter_blocks_entries(tmp_path, monkeypatch):
+    from orchestration.portfolio_gate import GATE_ENV, check_portfolio_entry, init_gate
+
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"not a database, and long enough to be read as one" * 40)
+    gate = init_gate(
+        tmp_path / "gate.db", portfolio_id="p", worker_dbs={"a": str(bad)},
+        max_concurrent_positions=2, daily_loss_limit_cents=500,
+    )
+    monkeypatch.setenv(GATE_ENV, str(gate))
+    ok, reason = check_portfolio_entry("T")
+    assert not ok and "unreadable" in reason
+
+    monkeypatch.setenv(GATE_ENV, str(tmp_path / "gone.db"))
+    assert not check_portfolio_entry("T")[0]
