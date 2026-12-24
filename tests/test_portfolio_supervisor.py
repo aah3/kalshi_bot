@@ -78,7 +78,10 @@ def _blotter(path: Path, *, live=None, booked=None) -> None:
             leg_id TEXT PRIMARY KEY,
             parent_trade_id TEXT,
             status TEXT,
-            contracts INTEGER
+            contracts INTEGER,
+            realised_pnl_cents INTEGER,
+            settlement_pnl_cents INTEGER,
+            exit_time TEXT
         );
         """
     )
@@ -90,7 +93,7 @@ def _blotter(path: Path, *, live=None, booked=None) -> None:
                 (f"T-{i}", ticker, "open", None, today),
             )
             conn.execute(
-                "INSERT INTO trades VALUES (?,?,?,?)",
+                "INSERT INTO trades VALUES (?,?,?,?,NULL,NULL,NULL)",
                 (f"L-{i}", f"T-{i}", "open", 1),
             )
     if booked:
@@ -98,6 +101,10 @@ def _blotter(path: Path, *, live=None, booked=None) -> None:
             conn.execute(
                 "INSERT INTO parent_trades VALUES (?,?,?,?,?)",
                 (f"C-{i}", ticker, "stopped", pnl, today),
+            )
+            conn.execute(
+                "INSERT INTO trades VALUES (?,?,?,?,?,NULL,?)",
+                (f"CL-{i}", f"C-{i}", "stopped", 1, pnl, today),
             )
     conn.commit()
     conn.close()

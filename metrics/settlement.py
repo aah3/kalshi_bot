@@ -64,7 +64,7 @@ USAGE
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 import aiohttp
 
@@ -116,7 +116,9 @@ class SettlementWatcher:
         credentials:   CredentialManager,
         rate_limiter:  RateLimiter,
         metrics_store: MetricsStore | None = None,
+        on_settled:    Callable[[str], None] | None = None,
     ) -> None:
+        self._on_settled    = on_settled
         self._blotter       = blotter
         self._creds         = credentials
         self._limiter       = rate_limiter
@@ -205,6 +207,8 @@ class SettlementWatcher:
 
             if result.success:
                 self._settled_cache.add(ticker)
+                if self._on_settled:
+                    self._on_settled(ticker)
 
                 # Log alert (visible in structured log at WARNING level)
                 logger.warning(

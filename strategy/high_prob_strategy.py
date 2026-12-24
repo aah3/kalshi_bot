@@ -152,10 +152,13 @@ class HighProbPosition:
     tp_order_sent: bool = False
     stop_order_sent: bool = False
     stop_attempts_failed: int = 0
+    stop_is_ioc: bool = False
     stop_retry_at: float = 0.0   # monotonic; no stop is sent before this
     tp_order_id: str = ""
     tp_limit_price: int = 0
     stop_order_id: str = ""
+    tp_open_contracts: int = 0   # unfilled size of the resting take-profit
+    exit_order_ids: set[str] = field(default_factory=set)  # every TP and stop sent
 
     entered_at: float = field(default_factory=time.monotonic)
 
@@ -296,12 +299,16 @@ class HighProbStrategy(BaseStrategy):
         self, ticker: str, order_id: str, limit_price: int
     ) -> None:
         pos = self._positions.get(ticker)
+        if pos:
+            pos.exit_order_ids.add(order_id)
         if pos and pos.state == PositionState.EXIT_PENDING:
             pos.tp_order_id    = order_id
             pos.tp_limit_price = limit_price
 
     def register_stop_order(self, ticker: str, order_id: str) -> None:
         pos = self._positions.get(ticker)
+        if pos:
+            pos.exit_order_ids.add(order_id)
         if pos and pos.state == PositionState.EXIT_PENDING:
             pos.stop_order_id = order_id
 
@@ -467,6 +474,28 @@ class HighProbStrategy(BaseStrategy):
                 strategy=self.name,
             )
 
+        # The entry order filled in more than one piece: hold all of them.
+        elif (
+            order_id
+            and order_id == pos.entry_order_id
+            and pos.state in (PositionState.ENTERED, PositionState.EXIT_PENDING)
+        ):
+            added = int(fill.get("contracts") or 0)
+            pos.entry_contracts += added
+            pos.entry_stake_cents += added * price
+            if pos.entry_contracts > 0:
+                pos.entry_price_cents = round(pos.entry_stake_cents / pos.entry_contracts)
+            pos.take_profit_price = self._resolve_take_profit_price(
+                pos.entry_price_cents, pos.entry_vig_cents,
+            )
+            pos.stop_loss_trigger = self._resolve_stop_loss_trigger(pos.entry_price_cents)
+
+        # A late piece of an exit we already moved on from still sold contracts.
+        elif order_id and order_id in pos.exit_order_ids and pos.state in (
+            PositionState.ENTERED, PositionState.EXIT_PENDING,
+        ):
+            self._apply_exit_fill(pos, price, fill)
+
         # Exit fill — flatten the YES position.
         #
         # Kalshi may report a YES-sell on the contra ("no") side and often omits
@@ -476,15 +505,21 @@ class HighProbStrategy(BaseStrategy):
             known_ids = [oid for oid in (pos.tp_order_id, pos.stop_order_id) if oid]
             if known_ids and order_id and order_id not in known_ids:
                 return
-            self._apply_exit_fill(pos, price)
+            self._apply_exit_fill(pos, price, fill)
 
         elif pos.state == PositionState.ENTERED \
                 and side == Side.YES.value \
                 and (fill.get("action") == "sell" or fill.get("is_sell")):
-            self._apply_exit_fill(pos, price)
+            self._apply_exit_fill(pos, price, fill)
 
-    def _apply_exit_fill(self, pos: HighProbPosition, exit_price: int) -> None:
-        """Mark round-trip complete after a confirmed exit/stop fill."""
+    def _apply_exit_fill(
+        self, pos: HighProbPosition, exit_price: int, fill: dict[str, Any],
+    ) -> None:
+        """Mark round-trip complete, or keep managing what is left of it."""
+        sold = int(fill.get("contracts") or 0)
+        if 0 < sold < pos.entry_contracts:
+            self._apply_partial_exit(pos, exit_price, sold, fill.get("order_id", ""))
+            return
         pos.cycles_completed += 1
         pos.state = PositionState.CLOSED
         pos.tp_order_id    = ""
@@ -500,6 +535,28 @@ class HighProbStrategy(BaseStrategy):
             cycles_completed=pos.cycles_completed,
             strategy=self.name,
         )
+
+    def _apply_partial_exit(
+        self, pos: HighProbPosition, exit_price: int, sold: int, order_id: str,
+    ) -> None:
+        pos.entry_contracts -= sold
+        pos.entry_stake_cents = pos.entry_contracts * pos.entry_price_cents
+        logger.warning(
+            "HighProb: exit partly filled — still managing the rest",
+            ticker=pos.ticker,
+            exit_price_cents=exit_price,
+            contracts_sold=sold,
+            contracts_left=pos.entry_contracts,
+            strategy=self.name,
+        )
+        if order_id and order_id == pos.tp_order_id:
+            pos.tp_open_contracts -= sold
+            if pos.tp_open_contracts <= 0:
+                self.rollback_exit(pos.ticker, "exit")   # send one for the rest
+        elif pos.stop_order_sent and pos.stop_is_ioc:
+            # The unsold part was cancelled. The retry delay leaves time for
+            # more pieces of this fill; reduce_only covers any that come later.
+            self.rollback_exit(pos.ticker, "stop_loss")
 
     # ── Entry ─────────────────────────────────────────────────────────────────
 
@@ -716,8 +773,10 @@ class HighProbStrategy(BaseStrategy):
     ) -> Signal:
         if mark_tp_sent:
             pos.tp_order_sent = True
+            pos.tp_open_contracts = pos.entry_contracts
         if mark_stop_sent:
             pos.stop_order_sent = True
+            pos.stop_is_ioc = order_type == "market" or time_in_force == "ioc"
         pos.state = PositionState.EXIT_PENDING
 
         # Size by contracts held: stake // exit price oversells once price drops.
@@ -749,6 +808,8 @@ class HighProbStrategy(BaseStrategy):
             "post_fill_mode":    self._post_fill_mode.value,
             # The bid may already be at the target; post_only would be rejected.
             "post_only":         False,
+            # Never sell more than we hold, even if a fill has not reached us.
+            "reduce_only":       phase == "stop_loss",
         }
         if cancel_order_id:
             meta["cancel_order_id"] = cancel_order_id

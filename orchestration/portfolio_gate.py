@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
+from metrics.booked_pnl import BOOKED_PNL_SQL
 from risk.trading_day import trading_day_start
 
 GATE_ENV = "KALSHI_PORTFOLIO_GATE"
@@ -32,12 +33,14 @@ def check_portfolio_entry(ticker: str | None = None) -> tuple[bool, str]:
         return True, ""
     gate_path = Path(path)
     if not gate_path.is_file():
-        return True, ""
+        return False, f"portfolio gate missing: {gate_path}"
     try:
-        snapshot = read_gate(gate_path)
+        return _check_limits(read_gate(gate_path), ticker)
     except Exception as exc:
         return False, f"portfolio gate unreadable: {exc}"
 
+
+def _check_limits(snapshot: dict[str, Any], ticker: str | None) -> tuple[bool, str]:
     if snapshot.get("pause_entries"):
         return False, snapshot.get("pause_reason") or "portfolio pause_entries"
 
@@ -137,8 +140,8 @@ def booked_session_pnl_cents(
     worker_dbs: dict[str, str],
     now: datetime | None = None,
 ) -> int:
-    """Sum of closed/settled/stopped parent net_pnl entered this trading day."""
-    # Same format as the blotter's entry_time, which SQLite compares as text.
+    """Sum of P&L booked this trading day, whenever the trade was entered."""
+    # Same format as the blotter's exit_time, which SQLite compares as text.
     cutoff = trading_day_start(now).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
     total = 0
     for db_path in worker_dbs.values():
@@ -176,44 +179,42 @@ def evaluate_limits(
 
 
 def _live_inventory_count(db_path: str) -> int:
-    path = Path(db_path)
-    if not path.is_file():
-        return 0
-    try:
-        with sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True) as conn:
-            row = conn.execute(
-                """
-                SELECT COUNT(*) FROM parent_trades p
-                WHERE EXISTS (
-                    SELECT 1 FROM trades l
-                    WHERE l.parent_trade_id = p.trade_id
-                      AND l.status = 'open'
-                      AND COALESCE(l.contracts, 0) > 0
-                )
-                """
-            ).fetchone()
-        return int(row[0] if row else 0)
-    except sqlite3.Error:
-        return 0
+    return _query_int(
+        db_path,
+        """
+        SELECT COUNT(*) FROM parent_trades p
+        WHERE EXISTS (
+            SELECT 1 FROM trades l
+            WHERE l.parent_trade_id = p.trade_id
+              AND l.status = 'open'
+              AND COALESCE(l.contracts, 0) > 0
+        )
+        """,
+    )
 
 
 def _booked_pnl_since(db_path: str, cutoff: str) -> int:
+    return _query_int(db_path, BOOKED_PNL_SQL, (cutoff,))
+
+
+def _query_int(db_path: str, sql: str, params: tuple = ()) -> int:
+    """
+    Run a read-only query that returns one number.
+
+    A missing file is a worker that has not traded yet, so 0. Any other failure
+    raises: reading it as 0 would switch the shared limits off.
+    """
     path = Path(db_path)
     if not path.is_file():
         return 0
+    conn = sqlite3.connect(
+        f"file:{path.resolve().as_posix()}?mode=ro", uri=True, timeout=5
+    )
     try:
-        with sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True) as conn:
-            row = conn.execute(
-                """
-                SELECT COALESCE(SUM(net_pnl_cents), 0) FROM parent_trades
-                WHERE status IN ('closed', 'settled', 'stopped')
-                  AND entry_time >= ?
-                """,
-                (cutoff,),
-            ).fetchone()
-        return int(row[0] if row else 0)
-    except sqlite3.Error:
-        return 0
+        row = conn.execute(sql, params).fetchone()
+    finally:
+        conn.close()
+    return int(row[0] if row else 0)
 
 
 @contextmanager

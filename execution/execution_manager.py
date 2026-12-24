@@ -10,6 +10,7 @@ Handles the full order lifecycle:
 
 import asyncio
 import json
+import time
 import uuid
 from typing import Any
 
@@ -36,6 +37,25 @@ class ExecutionError(Exception):
     """Raised when an order cannot be placed or confirmed."""
 
 
+# aiohttp raises a plain TimeoutError when a request runs out of time.
+NETWORK_ERRORS = (aiohttp.ClientError, asyncio.TimeoutError, OSError, ExecutionError)
+
+LOOKUP_BASE_SECONDS: float = 1.0
+LOOKUP_MAX_SECONDS: float = 15.0
+LOOKUP_MISSES: int = 3            # "not listed" answers before believing it
+LOOKUP_WINDOW_SECONDS: int = 600  # covers clock differences with Kalshi
+CANCEL_ATTEMPTS: int = 3
+
+
+def _parse_order(raw: dict[str, Any]) -> dict[str, Any]:
+    """Give a looked-up order the same fields as a create-order response."""
+    return {
+        **raw,
+        "fill_count": raw.get("fill_count_fp") or 0,
+        "remaining_count": raw.get("remaining_count_fp") or 0,
+    }
+
+
 class ExecutionManager:
     """
     Submits orders, manages the session token lifecycle, and provides
@@ -58,6 +78,10 @@ class ExecutionManager:
         self._token_task: asyncio.Task | None = None
         self.jurisdiction_blocked = False
         self.missing_orders: set[str] = set()     # cancels answered 404
+        self._filled: dict[str, float] = {}       # order_id -> contracts filled so far
+        self.unresolved: set[str] = set()         # client ids with an unknown outcome
+        # order_id -> contracts still unfilled when the cancel took effect
+        self.cancel_reduced_by: dict[str, float] = {}
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -119,7 +143,7 @@ class ExecutionManager:
         _, count_fp = kalshi_order_count_fields(float(contracts))
         contracts = float(count_fp)
 
-        client_order_id = str(uuid.uuid4())
+        client_order_id = meta.get("client_order_id") or str(uuid.uuid4())
         yes_price: int | None = None
         no_price: int | None = None
 
@@ -156,6 +180,7 @@ class ExecutionManager:
             yes_price=yes_price,
             no_price=no_price,
             post_only=should_post_only(order_type, time_in_force, meta),
+            reduce_only=bool(meta.get("reduce_only")),
         )
         body_str  = json.dumps(body, separators=(",", ":"))
         path      = CREATE_ORDER_V2_PATH
@@ -198,6 +223,12 @@ class ExecutionManager:
                             continue
                         return None
 
+                    if resp.status == 409 or resp.status >= 500:
+                        # 409: our id is already in use, or still being handled.
+                        raise ExecutionError(
+                            f"HTTP {resp.status}: {(await resp.text())[:300]}"
+                        )
+
                     if resp.status not in (200, 201):
                         text = await resp.text()
                         logger.error(
@@ -217,20 +248,127 @@ class ExecutionManager:
                     raw = await resp.json()
                     order = parse_create_order_v2_response(raw)
                     order["ticker"] = signal.ticker
-                    if should_track_as_open_order(order):
-                        self._open_orders[order.get("order_id", client_order_id)] = order
-                    return order
+                    return self._accept(order, client_order_id)
 
-                except (aiohttp.ClientError, RuntimeError) as exc:
+                except aiohttp.ClientConnectorError as exc:
+                    # Never reached Kalshi, so sending it again is safe.
                     logger.error(
-                        f"HTTP error placing order: {exc}",
+                        f"Could not connect to place order: {exc}",
                         ticker=signal.ticker,
                         attempt=attempt + 1,
                     )
                     if attempt < max_attempts - 1:
                         continue
                     return None
+                except (*NETWORK_ERRORS, RuntimeError, ValueError) as exc:
+                    logger.error(
+                        f"No clear answer to an order: {exc!r}",
+                        ticker=signal.ticker,
+                        client_order_id=client_order_id,
+                    )
+            # Outside the throttle: the order may or may not be live.
+            return await self._resolve_unknown_order(signal.ticker, client_order_id)
         return None
+
+    def _accept(self, order: dict[str, Any], client_order_id: str) -> dict[str, Any]:
+        if should_track_as_open_order(order):
+            order_id = order.get("order_id", client_order_id)
+            self._open_orders[order_id] = order
+            self._drop_if_filled(order_id)
+        return order
+
+    async def _resolve_unknown_order(
+        self, ticker: str, client_order_id: str
+    ) -> dict[str, Any] | None:
+        """
+        Find out what became of an order that got no clear answer.
+
+        Sending it again could buy or sell twice, and dropping it could leave a
+        live order nobody tracks, so keep asking until Kalshi answers. Returns
+        None once the order is known not to exist.
+        """
+        self.unresolved.add(client_order_id)
+        delay = LOOKUP_BASE_SECONDS
+        misses = 0
+        while self._session is not None and not self._session.closed:
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, LOOKUP_MAX_SECONDS)
+            try:
+                order = await self.find_order(ticker, client_order_id)
+            except (*NETWORK_ERRORS, RuntimeError, ValueError) as exc:
+                logger.warning(f"Order lookup failed — trying again: {exc!r}", ticker=ticker)
+                continue
+            if order is None:
+                misses += 1
+                if misses < LOOKUP_MISSES:
+                    continue   # may not be listed yet
+            self.unresolved.discard(client_order_id)
+            logger.warning(
+                "Order found after an unclear answer" if order
+                else "Order was never placed",
+                ticker=ticker,
+                client_order_id=client_order_id,
+                order_id=(order or {}).get("order_id"),
+            )
+            return self._accept(order, client_order_id) if order else None
+        logger.error(
+            "Stopping without knowing whether an order was placed",
+            ticker=ticker,
+            client_order_id=client_order_id,
+        )
+        return None
+
+    # ── Order lookup ──────────────────────────────────────────────────────────
+
+    async def find_order(
+        self, ticker: str, client_order_id: str, since: int | None = None
+    ) -> dict[str, Any] | None:
+        """Look an order up by our own id. Raises if Kalshi gives no answer."""
+        since = since if since is not None else int(time.time()) - LOOKUP_WINDOW_SECONDS
+        cursor = ""
+        while True:
+            params = {"ticker": ticker, "min_ts": since, "limit": 1000}
+            if cursor:
+                params["cursor"] = cursor
+            data = await self._get_json("/portfolio/orders", params)
+            for raw in data.get("orders") or []:
+                if raw.get("client_order_id") == client_order_id:
+                    return _parse_order(raw)
+            cursor = data.get("cursor") or ""
+            if not cursor:
+                return None
+
+    async def fetch_order(self, order_id: str) -> dict[str, Any] | None:
+        """Current state of one order, None if Kalshi does not have it."""
+        data = await self._get_json(f"/portfolio/orders/{order_id}", {}, missing_ok=True)
+        return _parse_order(data.get("order", data)) if data else None
+
+    async def fetch_order_fills(self, order_id: str) -> list[dict[str, Any]]:
+        fills: list[dict[str, Any]] = []
+        cursor = ""
+        while True:
+            params = {"order_id": order_id, "limit": 200}
+            if cursor:
+                params["cursor"] = cursor
+            data = await self._get_json("/portfolio/fills", params)
+            fills += data.get("fills") or []
+            cursor = data.get("cursor") or ""
+            if not cursor:
+                return fills
+
+    async def _get_json(
+        self, path: str, params: dict[str, Any], *, missing_ok: bool = False
+    ) -> dict[str, Any]:
+        headers = self._creds.sign_request("GET", f"/trade-api/v2{path}")
+        async with self._limiter.throttle(BucketType.READ):
+            resp = await self._session.get(
+                f"{config.BASE_URL}{path}", params=params, headers=headers
+            )
+            if missing_ok and resp.status == 404:
+                return {}
+            if resp.status != 200:
+                raise ExecutionError(f"HTTP {resp.status} from {path}")
+            return await resp.json()
 
     async def cancel_order(self, order_id: str, ticker: str | None = None) -> bool:
         """Cancel a single resting order by ID. Returns True on success."""
@@ -261,6 +399,7 @@ class ExecutionManager:
                 success = resp.status in (200, 204)
                 if success:
                     self._open_orders.pop(order_id, None)
+                    await self._note_reduced_by(order_id, resp)
                     logger.info("Order cancelled", order_id=order_id)
                 else:
                     if resp.status == 404:
@@ -273,8 +412,8 @@ class ExecutionManager:
                     )
                 return success
 
-            except aiohttp.ClientError as exc:
-                logger.error(f"HTTP error cancelling order: {exc}", order_id=order_id)
+            except NETWORK_ERRORS as exc:
+                logger.error(f"HTTP error cancelling order: {exc!r}", order_id=order_id)
                 return False
 
     async def cancel_all_orders(self) -> None:
@@ -285,24 +424,35 @@ class ExecutionManager:
 
         order_ids = list(self._open_orders.keys())
         logger.info(f"Cancelling {len(order_ids)} open orders", order_ids=order_ids)
-        results = await asyncio.gather(
-            *[self.cancel_order(oid) for oid in order_ids],
-            return_exceptions=True,
-        )
-        failed = [oid for oid, ok in zip(order_ids, results) if ok is not True]
+        failed = order_ids
+        for attempt in range(CANCEL_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(1.0)
+            results = await asyncio.gather(
+                *[self.cancel_order(oid) for oid in failed],
+                return_exceptions=True,
+            )
+            failed = [
+                oid for oid, ok in zip(failed, results)
+                if ok is not True and oid not in self.missing_orders
+            ]
+            if not failed:
+                break
         if failed:
             logger.error(f"Failed to cancel {len(failed)} orders", failed_ids=failed)
 
     def record_fill(self, fill_event: dict[str, Any]) -> None:
         """
         Call when a fill is received from the WebSocket ``fill`` channel.
-        Removes the order from open_orders tracking.
+        Removes the order from open_orders tracking once it is filled in full;
+        until then the rest is still on the book and must stay cancellable.
         """
         order_id   = fill_event.get("order_id", "")
         contracts  = fill_event.get("contracts", fill_event.get("count", 0))
         price      = fill_event.get("price", fill_event.get("yes_price", 0))
 
-        self._open_orders.pop(order_id, None)
+        self._filled[order_id] = self._filled.get(order_id, 0.0) + float(contracts or 0)
+        self._drop_if_filled(order_id)
 
         logger.fill_received(
             order_id=order_id,
@@ -311,6 +461,25 @@ class ExecutionManager:
             ticker=fill_event.get("ticker", ""),
             side=fill_event.get("side", ""),
         )
+
+    def _drop_if_filled(self, order_id: str) -> None:
+        """Stop tracking an order that has nothing left on the book."""
+        order = self._open_orders.get(order_id)
+        if order is None:
+            return
+        try:
+            size = float(order.get("fill_count") or 0) + float(order["remaining_count"])
+        except (KeyError, TypeError, ValueError):
+            size = 0.0  # size unknown: the first fill ends tracking
+        filled = self._filled.get(order_id, 0.0)
+        if filled > 0 and filled >= size:
+            self._open_orders.pop(order_id, None)
+
+    async def _note_reduced_by(self, order_id: str, resp: Any) -> None:
+        try:
+            self.cancel_reduced_by[order_id] = float((await resp.json())["reduced_by"])
+        except (*NETWORK_ERRORS, KeyError, TypeError, ValueError):
+            pass  # the cancel worked; only the size is unknown
 
     @property
     def open_orders(self) -> dict[str, dict]:

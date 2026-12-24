@@ -133,6 +133,9 @@ STOP_GATE_LOG_INTERVAL_S: float       = 60.0
 # Escalate protective stop to IOC market when bid is at or below this (cents).
 MIN_BID_FLOOR_ESCALATE: int            = 1
 
+# Wait before resending a hedge that was rejected or found no seller.
+HEDGE_RETRY_SECONDS: float = 1.0
+
 
 def resolve_entry_max_price(
     entry_max: int | None,
@@ -258,12 +261,14 @@ class GreenUpPosition:
     stop_submit_latched: bool = False
     stop_retry_at:     float = 0.0   # monotonic; GTC reject backoff
     stop_submit_failures: int = 0
+    stop_order_ids: set[str] = field(default_factory=set)  # every stop sent
 
     # Hedge leg
     hedge_price_cents: int  = 0   # NO price paid (cents, 1-99)
     hedge_stake_cents: int  = 0   # dollars staked on NO leg (in cents)
     hedge_order_id:    str  = ""
     hedge_limit_price: int  = 0   # resting GTC buy-NO limit (cents)
+    hedge_retry_at:    float = 0.0   # monotonic; set when an IOC hedge found no seller
 
     # Risk tracking
     hedge_trigger_price:     int  = 0   # YES bid at/above this fires hedge
@@ -622,16 +627,39 @@ class GreenUpStrategy(BaseStrategy):
             )
             return
 
+        # The entry order filled in more than one piece: hold all of them.
+        if (
+            order_id
+            and order_id == pos.entry_order_id
+            and side == Side.YES.value
+            and pos.state in (
+                PositionState.ENTERED, PositionState.HEDGING, PositionState.STOPPING,
+            )
+        ):
+            added = int(fill.get("contracts") or 0)
+            pos.entry_contracts = self._entry_contracts(pos) + added
+            pos.entry_stake_cents += added * price
+            pos.entry_price_cents = round(pos.entry_stake_cents / pos.entry_contracts)
+            pos.hedge_trigger_price = self.hedge_trigger_for_entry(pos.entry_price_cents)
+            pos.stop_loss_trigger_price = stop_loss_trigger_price(
+                pos.entry_price_cents, self._stop_loss_cents
+            )
+            return
+
         # Stop-loss fill (sell YES). Kalshi sell-YES @ P ≡ buy-NO @ (100-P), so
         # the fill may arrive as side=no. Match the resting stop by order id
         # even if state rolled back to ENTERED — otherwise a buy-NO stop fill
         # is booked as a hedge and leftover NO accumulates (T-0015, T-0021).
         is_stop_order = bool(
-            pos.stop_order_id and order_id and order_id == pos.stop_order_id
+            order_id
+            and (order_id == pos.stop_order_id or order_id in pos.stop_order_ids)
+            and pos.state in (
+                PositionState.ENTERED, PositionState.HEDGING, PositionState.STOPPING,
+            )
         )
         if is_stop_order or pos.state == PositionState.STOPPING:
             if (
-                pos.state == PositionState.STOPPING
+                not is_stop_order
                 and pos.stop_order_id
                 and order_id
                 and order_id != pos.stop_order_id
@@ -657,6 +685,22 @@ class GreenUpStrategy(BaseStrategy):
                 if exit_yes > 0
                 else int(fill.get("size_cents") or size_c or 0)
             )
+
+            held = self._entry_contracts(pos)
+            if contracts < held:
+                # Stay in STOPPING. A resting stop keeps working for the rest;
+                # an IOC one is resent once its retry timer runs out.
+                pos.entry_contracts   = held - contracts
+                pos.entry_stake_cents = pos.entry_contracts * pos.entry_price_cents
+                logger.warning(
+                    "GreenUp: stop-loss partly filled — still managing the rest",
+                    ticker=ticker,
+                    stop_fill_price=exit_yes,
+                    contracts_sold=contracts,
+                    contracts_left=pos.entry_contracts,
+                    strategy=self.name,
+                )
+                return
 
             pos.state             = PositionState.STOPPED
             pos.cycles_completed += 1
@@ -931,6 +975,8 @@ class GreenUpStrategy(BaseStrategy):
     ) -> None:
         """Track a resting GTC or in-flight IOC stop sell after the exchange accepts it."""
         pos = self._positions.get(ticker)
+        if pos:
+            pos.stop_order_ids.add(order_id)
         if pos and pos.state == PositionState.STOPPING:
             pos.stop_order_id        = order_id
             pos.stop_limit_price     = limit_price
@@ -1013,6 +1059,7 @@ class GreenUpStrategy(BaseStrategy):
             pos.state             = PositionState.ENTERED
             pos.hedge_order_id    = ""
             pos.hedge_limit_price = 0
+            pos.hedge_retry_at    = time.monotonic() + HEDGE_RETRY_SECONDS
 
     def summary(self) -> list[dict]:
         """Serialisable snapshot of all tracked positions."""
@@ -1381,6 +1428,8 @@ class GreenUpStrategy(BaseStrategy):
         )
         if best_bid is None or best_bid < trigger:
             return None
+        if time.monotonic() < pos.hedge_retry_at:
+            return None
 
         best_ask = tick.get("best_ask")
         if best_ask is None:
@@ -1652,6 +1701,11 @@ class GreenUpStrategy(BaseStrategy):
             # ``post only cross`` and the next tick would stack another GTC.
             "post_only":            False,
         }
+        # Never sell more than we hold, even if a fill has not reached us. Kalshi
+        # allows reduce_only on IOC; a repriced GTC is capped at what the
+        # cancelled stop had left.
+        meta["reduce_only"] = self._exit_is_ioc(order_type, tif)
+        meta["replaces_stop"] = is_reprice
         if cancel_order_id:
             meta["cancel_order_id"] = cancel_order_id
 

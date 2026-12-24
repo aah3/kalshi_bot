@@ -53,10 +53,11 @@ Get-Content logs\portfolio_hp_sports_favorites_prod.out.log -Tail 25
 
 `--status` does not spawn workers. `pause_entries` blocks **new entries**
 only; hedges and stops still run. `halt` means the supervisor should be
-shutting workers down. Booked session loss on the gate covers trades
-**entered** since 6 AM US Eastern, so a trade entered before 6 AM is not counted
-even if it closes later. The per-worker circuit breaker resets at the same hour
-(`risk/trading_day.py`). Sleeve blotters are the source of truth for P&L.
+shutting workers down. Booked session loss on the gate covers everything
+**sold or settled** since 6 AM US Eastern, whenever it was entered. The
+per-worker circuit breaker resets at the same hour (`risk/trading_day.py`) and
+reads the same blotter figure, so restarting a worker does not reset its loss
+limit. If a blotter cannot be read, new entries are blocked. Sleeve blotters are the source of truth for P&L.
 
 ## Hard rules
 
@@ -69,3 +70,14 @@ even if it closes later. The per-worker circuit breaker resets at the same hour
 - Bounce a worker only when in-memory strategy state is stuck
   (`ENTERED` after settlement already closed the blotter) **and** the
   blotter is actually flat for that ticker.
+
+## Restarts and crashes
+
+- `<db>.lock` allows one worker per database. A second one exits. The lock goes
+  away with the process, so never delete the file to "unblock" a start.
+- The worker's database also holds `bot_orders` and `bot_fills`. On startup the
+  worker cancels its own orders left by an earlier run and books fills it missed.
+  Orders the operator placed are not in the journal and are never touched.
+- "Kalshi holds less than the blotter says" means the position was not restored.
+  The worker opens nothing new until that blotter row is closed or settled.
+- Workers are not restarted after a crash. The supervisor prints which one exited.
