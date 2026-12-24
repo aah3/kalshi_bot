@@ -28,15 +28,21 @@ import asyncio
 import logging
 import os
 import signal
+import sqlite3
 import sys
 import time
+import uuid
 from typing import Any, Awaitable, Callable
 
 import config
 from credentials.credential_manager import CredentialManager
 from execution.execution_manager import ExecutionManager
 from execution.rate_limiter import RateLimiter
-from ingestion.market_ingestor import MarketIngestor, as_yes_sell_flatten_fill
+from ingestion.market_ingestor import (
+    MarketIngestor,
+    as_yes_sell_flatten_fill,
+    normalize_fill_message,
+)
 from logging_.structured_logger import logger
 from metrics.blotter import Blotter
 from metrics.calculator import MetricsCalculator
@@ -68,6 +74,7 @@ from ingestion.rest_book_fallback import make_market_client_from_session, run_re
 from trading.auth_check import calibrate_clock_offset, verify_portfolio_credentials
 from trading.fill_reconciler import run_fill_reconciliation_loop
 from trading.kalshi_order_v2 import should_track_as_open_order
+from trading.order_journal import OrderJournal
 from trading.portfolio_monitor import PortfolioMonitor
 
 
@@ -119,6 +126,7 @@ _order_fills: dict[str, int] = {}  # order_id -> contracts filled so far
 _processed_fill_ids: set[str] = set()
 _max_concurrent_positions: int = 0
 _live_rules = None
+_order_journal = None  # trading.order_journal.OrderJournal | None
 _portfolio_snapshot = None  # latest exchange-backed snapshot (risk sync)
 _CONCURRENT_SKIP_LOG_INTERVAL_S = 60.0
 _concurrent_skip_log_at: dict[str, float] = {}
@@ -249,9 +257,65 @@ def _is_order_done(order_id: str) -> bool:
     return expected is None or _order_fills.get(order_id, 0) >= expected
 
 
+def _journal(action: str, *args: Any) -> None:
+    """Write to the order journal. A failed write must not stop trading."""
+    if _order_journal is None:
+        return
+    try:
+        getattr(_order_journal, action)(*args)
+    except sqlite3.Error as exc:
+        logger.error(f"Order journal write failed: {exc!r}", action=action)
+
+
+def _forget_order(order_id: str) -> None:
+    """Stop waiting for an order whose outcome is fully known."""
+    _pending_orders.pop(order_id, None)
+    _journal("done", order_id)
+
+
+async def _order_left_the_book(order_id: str) -> None:
+    """
+    An order was cancelled or is gone. Work out how much of it filled, and keep
+    waiting only for fills that have not reached us. Without this its market
+    would hold the position slot until a restart.
+    """
+    ctx = _pending_orders.get(order_id)
+    if ctx is None or _execution is None:
+        return
+    reduced_by = getattr(_execution, "cancel_reduced_by", {}).get(order_id)
+    if reduced_by is not None and ctx.get("size"):
+        ctx["expected_fills"] = ctx["size"] - reduced_by
+    else:
+        try:
+            order = await _execution.fetch_order(order_id)
+        except Exception as exc:
+            logger.warning(f"Could not check a finished order: {exc!r}", order_id=order_id)
+            return
+        if order is not None and should_track_as_open_order(order):
+            return
+        ctx["expected_fills"] = _order_count_field(order or {}, "fill_count")
+    _execution._open_orders.pop(order_id, None)
+    if _is_order_done(order_id):
+        _forget_order(order_id)
+
+
+def _on_market_settled(ticker: str) -> None:
+    """Free the position slot: a settled market sends no more ticks or fills."""
+    _active_trades.pop(ticker, None)
+    for order_id in [o for o, c in _pending_orders.items() if c.get("ticker") == ticker]:
+        _forget_order(order_id)
+    if _execution is not None:
+        for order_id, order in _execution.open_orders.items():
+            if order.get("ticker") == ticker:
+                _execution._open_orders.pop(order_id, None)
+    pos = _strategy.get_position(ticker) if _strategy else None
+    if pos is not None:
+        pos.state = type(pos.state)("closed")
+
+
 def _release_unfilled_ioc_entry(order_id: str, ticker: str) -> None:
     """Drop pending/open tracking and roll WATCHING back so the slot is free."""
-    _pending_orders.pop(order_id, None)
+    _forget_order(order_id)
     _inflight_submits.pop(ticker, None)
     if _execution is not None:
         _execution._open_orders.pop(order_id, None)
@@ -277,17 +341,21 @@ def _track_submitted_order(
     order_id = order.get("order_id", "")
     ctx = _inflight_submits.pop(ticker, submit_ctx)
     ctx["expected_fills"] = _expected_fills(order)
+    ctx["size"] = (
+        _order_count_field(order, "fill_count")
+        + _order_count_field(order, "remaining_count")
+    )
     _pending_orders[order_id] = ctx
     # Every fill can beat the order response; nothing else would clear this.
     if order_id in _order_fills and _is_order_done(order_id):
-        _pending_orders.pop(order_id, None)
+        _forget_order(order_id)
 
     if _is_unfilled_ioc_entry(order, phase, meta):
         _release_unfilled_ioc_entry(order_id, ticker)
         return
 
     if _is_unfilled_ioc_stop(order, phase, meta):
-        _pending_orders.pop(order_id, None)
+        _forget_order(order_id)
         _rollback_pending_exit(ticker, phase)
         logger.warning(
             "Stop-loss found no buyer — will resend",
@@ -298,7 +366,7 @@ def _track_submitted_order(
         return
 
     if _is_unfilled_ioc_hedge(order, phase, meta):
-        _pending_orders.pop(order_id, None)
+        _forget_order(order_id)
         _rollback_pending_hedge(ticker)
         logger.warning("Hedge found no seller — will resend", ticker=ticker, order_id=order_id)
         return
@@ -637,14 +705,18 @@ async def on_tick(tick: dict[str, Any]) -> None:
             return
 
     # Record signal intent (for fill-rate tracking)
-    _store.record_signal({
-        "ticker":      signal_obj.ticker,
-        "side":        signal_obj.side.value,
-        "edge":        signal_obj.edge,
-        "edge_to_vig": signal_obj.edge_to_vig,
-        "size_cents":  signal_obj.size_cents,
-        "strategy":    signal_obj.strategy,
-    })
+    try:
+        _store.record_signal({
+            "ticker":      signal_obj.ticker,
+            "side":        signal_obj.side.value,
+            "edge":        signal_obj.edge,
+            "edge_to_vig": signal_obj.edge_to_vig,
+            "size_cents":  signal_obj.size_cents,
+            "strategy":    signal_obj.strategy,
+        })
+    except sqlite3.Error as exc:
+        # Statistics only: a locked database must not cost us a stop-loss.
+        logger.error(f"Could not record signal: {exc!r}", ticker=signal_obj.ticker)
 
     logger.signal_generated(
         ticker=signal_obj.ticker,
@@ -681,6 +753,7 @@ async def on_tick(tick: dict[str, Any]) -> None:
         cancelled = await _execution.cancel_order(cancel_order_id, ticker=ticker)
         if cancelled:
             _exit_cancel_failures.pop(cancel_order_id, None)
+            await _order_left_the_book(cancel_order_id)
             if meta.get("replaces_stop") and not _cap_at_unsold(
                 signal_obj, cancel_order_id
             ):
@@ -698,6 +771,7 @@ async def on_tick(tick: dict[str, Any]) -> None:
                 consecutive_failures=MAX_EXIT_CANCEL_FAILURES,
                 strategy=signal_obj.strategy,
             )
+            await _order_left_the_book(cancel_order_id)
         else:
             # Never submit the replacement while the prior resting order may
             # still be live — that is exactly how duplicate stop/hedge orders
@@ -736,7 +810,19 @@ async def on_tick(tick: dict[str, Any]) -> None:
         submit_ctx["trade_id"] = _active_trades.get(ticker)
     _inflight_submits[ticker] = submit_ctx
 
-    order = await _execution.submit_order(signal_obj)
+    client_order_id = str(uuid.uuid4())
+    signal_obj.meta = {**meta, "client_order_id": client_order_id}
+    _journal("sending", client_order_id, submit_ctx)
+    try:
+        order = await _execution.submit_order(signal_obj)
+    except Exception as exc:
+        # An escaped error would leave the strategy waiting on this order forever.
+        logger.error(f"Order submit crashed: {exc!r}", ticker=ticker, phase=phase)
+        order = None
+    if order:
+        _journal("accepted", client_order_id, order.get("order_id", ""))
+    elif client_order_id not in getattr(_execution, "unresolved", ()):
+        _journal("not_placed", client_order_id)
     if not order:
         _inflight_submits.pop(ticker, None)
         if phase in ("entry", "leg_1"):
@@ -805,6 +891,125 @@ def _restore_active_trades_from_blotter() -> None:
         trade_id = row.get("trade_id")
         if ticker and trade_id:
             _active_trades[ticker] = trade_id
+
+
+async def _recover_orders() -> None:
+    """
+    Settle what earlier runs left open: cancel our orders still resting and book
+    fills that arrived while nothing was running.
+
+    Runs before the strategy sees any position, and touches only orders in this
+    worker's own journal. Unattended, a leftover take-profit would otherwise sit
+    beside a new one and sell the position twice.
+    """
+    global _strategy
+    _processed_fill_ids.update(_order_journal.applied_fills())
+    # Book into the blotter only; the strategy is restored from it afterwards.
+    strategy, _strategy = _strategy, None
+    try:
+        for row in _order_journal.open_orders():
+            delay = 1.0
+            while not _shutdown_event.is_set():
+                try:
+                    await _recover_order(row)
+                    break
+                except Exception as exc:
+                    # Trading without knowing could sell the same thing twice.
+                    logger.error(
+                        f"Could not recover an earlier order — trying again: {exc!r}",
+                        ticker=row["ticker"],
+                        order_id=row["order_id"],
+                    )
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 60.0)
+    finally:
+        _strategy = strategy
+
+
+async def _recover_order(row: dict[str, Any]) -> None:
+    ticker = row["ticker"]
+    if row["order_id"]:
+        order = await _execution.fetch_order(row["order_id"])
+    else:
+        order = await _execution.find_order(
+            ticker, row["client_order_id"], since=row["sent_at"] - 600
+        )
+    if order is None:
+        _journal("not_placed", row["client_order_id"])
+        return
+
+    order_id = order["order_id"]
+    _journal("accepted", row["client_order_id"], order_id)
+    if should_track_as_open_order(order):
+        logger.warning(
+            "Cancelling an order left by an earlier run", ticker=ticker, order_id=order_id
+        )
+        await _execution.cancel_order(order_id, ticker=ticker)
+        order = await _execution.fetch_order(order_id)
+        if order is None or should_track_as_open_order(order):
+            raise RuntimeError(f"order {order_id} is still open after a cancel")
+
+    if _order_count_field(order, "fill_count") > 0:
+        trade_id = row["trade_id"] or _active_trades.get(ticker)
+        booked = 0
+        for raw in await _execution.fetch_order_fills(order_id):
+            fill = normalize_fill_message(raw)
+            if _fill_dedup_key(fill) in _processed_fill_ids:
+                continue
+            _pending_orders[order_id] = {
+                "ticker": ticker, "trade_type": row["trade_type"], "meta": {},
+                "strategy": row["strategy"], "side": row["side"],
+                "category": "Unknown", "trade_id": trade_id,
+            }
+            on_fill_received(fill)
+            booked += fill["contracts"]
+        if booked:
+            logger.warning(
+                "Booked fills that arrived while the bot was down",
+                ticker=ticker,
+                order_id=order_id,
+                trade_type=row["trade_type"],
+                contracts=booked,
+            )
+            if row["trade_type"] == "hedge" and trade_id:
+                _blotter.mark_trade_hedged(trade_id, notes="recovered")
+            elif row["trade_type"] in ("exit", "stop_loss"):
+                _close_trade_if_flat(ticker, "recovered")
+    _forget_order(order_id)
+
+
+def _drop_unheld_positions(snapshot: Any) -> list[str]:
+    """
+    Stop managing positions Kalshi says we do not hold in full, for example
+    after the operator sold one by hand. Selling them would open a new position
+    the other way. The blotter row stays, which also blocks new entries in this
+    worker until someone looks.
+    """
+    held = {
+        p.ticker: p.contracts if p.side == "yes" else -p.contracts
+        for p in snapshot.positions
+    }
+    dropped = []
+    for row in _live_inventory_rows():
+        ticker = row["ticker"]
+        # Kalshi nets YES against NO, so compare the difference.
+        net = sum(
+            leg.contracts if leg.side == "yes" else -leg.contracts
+            for leg in _blotter.query_legs(ticker=ticker, status="open")
+        )
+        actual = held.get(ticker, 0.0)
+        if ticker in dropped or net == 0 or actual * (1 if net > 0 else -1) >= abs(net) - 0.01:
+            continue
+        dropped.append(ticker)
+        _strategy._positions.pop(ticker, None)
+        logger.error(
+            "Kalshi holds less than the blotter says — not managing this position",
+            ticker=ticker,
+            trade_id=row["trade_id"],
+            blotter_net_yes=net,
+            kalshi_net_yes=actual,
+        )
+    return dropped
 
 
 def _reservation_tickers() -> set[str]:
@@ -1208,7 +1413,12 @@ def _cancel_leftover_orders(ticker: str) -> None:
         return
     for order_id, order in _execution.open_orders.items():
         if order.get("ticker") == ticker:
-            loop.create_task(_execution.cancel_order(order_id, ticker=ticker))
+            loop.create_task(_cancel_and_forget(order_id, ticker))
+
+
+async def _cancel_and_forget(order_id: str, ticker: str) -> None:
+    if await _execution.cancel_order(order_id, ticker=ticker):
+        await _order_left_the_book(order_id)
 
 
 def on_fill_received(fill: dict[str, Any]) -> None:
@@ -1378,7 +1588,7 @@ def on_fill_received(fill: dict[str, Any]) -> None:
     if _execution:
         _execution.record_fill(fill)
         if _is_order_done(order_id):
-            _pending_orders.pop(order_id, None)
+            _forget_order(order_id)
         if ticker:
             _cancel_leftover_orders(ticker)
 
@@ -1390,6 +1600,8 @@ def on_fill_received(fill: dict[str, Any]) -> None:
 
     if _store:
         _store.mark_signal_filled(ticker=ticker, order_id=order_id)
+
+    _journal("fill_applied", dedup_key)
 
     logger.fill_received(
         order_id=order_id,
@@ -2543,7 +2755,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
     global _portfolio_monitor, _alert_manager, _session_monitor
     global _max_concurrent_positions, _live_rules, _portfolio_snapshot
     global _auto_take_profit, _instance_id, _universe_manager, _session_tickers
-    global _instance_lock
+    global _instance_lock, _order_journal
 
     if args is None:
         args = parse_args()
@@ -2705,13 +2917,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
         sys.exit(1)
     _store           = MetricsStore(db_path=config.DB_PATH)
     _blotter         = Blotter(db_path=config.DB_PATH)
-    leftover_tickers = _restore_strategy_positions_from_blotter()
-    _restore_active_trades_from_blotter()
-    for leftover in leftover_tickers:
-        if leftover not in tickers:
-            tickers.append(leftover)
-        if leftover not in _session_tickers:
-            _session_tickers.append(leftover)
+    _order_journal   = OrderJournal(config.DB_PATH)
     calculator       = MetricsCalculator(_store)
     _circuit_breaker = CircuitBreaker(
         kill_switch=kill_switch, booked_pnl=_blotter.booked_pnl_since
@@ -2731,6 +2937,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
         credentials=credentials,
         rate_limiter=rate_limiter,
         metrics_store=_store,
+        on_settled=_on_market_settled,
     )
 
     _portfolio_monitor = PortfolioMonitor(
@@ -2787,9 +2994,26 @@ async def main(args: argparse.Namespace | None = None) -> None:
         sys.exit(1)
     logger.info(auth_msg)
 
+    # Bring the blotter up to date before the strategy manages anything from it.
+    _restore_active_trades_from_blotter()
+    await _recover_orders()
+    try:
+        await _settlement_watcher.check_now()
+    except Exception as exc:
+        logger.warning(f"Startup settlement check failed: {exc!r}")
+    leftover_tickers = _restore_strategy_positions_from_blotter()
+    _restore_active_trades_from_blotter()
+    _ingestor.add_tickers(leftover_tickers)
+    for leftover in leftover_tickers:
+        if leftover not in tickers:
+            tickers.append(leftover)
+        if leftover not in _session_tickers:
+            _session_tickers.append(leftover)
+
     global _portfolio_snapshot
     try:
         _portfolio_snapshot = await _portfolio_monitor.refresh()
+        _drop_unheld_positions(_portfolio_snapshot)
         registry_tickers = list(
             dict.fromkeys(
                 tickers + [p.ticker for p in _portfolio_snapshot.positions]
