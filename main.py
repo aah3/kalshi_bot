@@ -190,6 +190,28 @@ def _is_unfilled_ioc_entry(
     return remaining <= 0 or status in ("canceled", "cancelled")
 
 
+def _is_unfilled_ioc_stop(
+    order: dict[str, Any],
+    phase: str,
+    meta: dict[str, Any] | None,
+) -> bool:
+    """
+    True when the exchange confirms a high_prob IOC stop sold nothing.
+
+    Needs an explicit zero fill count: guessing wrong would sell twice.
+    """
+    from strategy.high_prob_strategy import HighProbStrategy
+
+    return (
+        phase == "stop_loss"
+        and isinstance(_strategy, HighProbStrategy)
+        and _is_immediate_or_cancel(meta)
+        and order.get("fill_count") is not None
+        and _order_count_field(order, "fill_count") == 0
+        and str(order.get("status") or "").lower() in ("canceled", "cancelled")
+    )
+
+
 def _release_unfilled_ioc_entry(order_id: str, ticker: str) -> None:
     """Drop pending/open tracking and roll WATCHING back so the slot is free."""
     _pending_orders.pop(order_id, None)
@@ -220,6 +242,17 @@ def _track_submitted_order(
 
     if _is_unfilled_ioc_entry(order, phase, meta):
         _release_unfilled_ioc_entry(order_id, ticker)
+        return
+
+    if _is_unfilled_ioc_stop(order, phase, meta):
+        _pending_orders.pop(order_id, None)
+        _rollback_pending_exit(ticker, phase)
+        logger.warning(
+            "Stop-loss found no buyer — will resend",
+            ticker=ticker,
+            order_id=order_id,
+            limit_price=signal_obj.limit_price,
+        )
         return
 
     if phase == "stop_loss":
