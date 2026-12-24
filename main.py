@@ -48,9 +48,11 @@ from metrics.blotter import Blotter
 from metrics.calculator import MetricsCalculator
 from metrics.metrics_store import MetricsStore
 from metrics.settlement import SettlementWatcher
+from risk import push_alert
 from risk.alert_manager import AlertManager
 from risk.circuit_breaker import CircuitBreaker
 from orchestration.instance_lock import acquire_instance_lock
+from orchestration.portfolio_gate import portfolio_halt_reason
 from risk.entry_gates import check_entry_allowed, check_stop_loss_allowed
 from discovery.discovery_presets import (
     STRATEGY_DISCOVERY_PRESETS,
@@ -608,9 +610,6 @@ async def on_tick(tick: dict[str, Any]) -> None:
     global _active_trades, _alert_manager, _max_concurrent_positions, _live_rules
     global _portfolio_snapshot
 
-    if _circuit_breaker and _circuit_breaker.is_tripped:
-        return
-
     if _shutdown_event.is_set():
         return
 
@@ -620,6 +619,14 @@ async def on_tick(tick: dict[str, Any]) -> None:
 
     meta = signal_obj.meta or {}
     phase = meta.get("phase", "entry")
+
+    if (
+        phase in ("entry", "leg_1")
+        and _circuit_breaker
+        and _circuit_breaker.is_tripped
+    ):
+        _rollback_pending_entry(signal_obj.ticker)
+        return
 
     if (
         _execution
@@ -893,6 +900,9 @@ def _restore_active_trades_from_blotter() -> None:
             _active_trades[ticker] = trade_id
 
 
+RECOVERY_ALERT_ATTEMPTS = 6  # about 30 seconds
+
+
 async def _recover_orders() -> None:
     """
     Settle what earlier runs left open: cancel our orders still resting and book
@@ -909,7 +919,9 @@ async def _recover_orders() -> None:
     try:
         for row in _order_journal.open_orders():
             delay = 1.0
+            attempts = 0
             while not _shutdown_event.is_set():
+                attempts += 1
                 try:
                     await _recover_order(row)
                     break
@@ -920,6 +932,12 @@ async def _recover_orders() -> None:
                         ticker=row["ticker"],
                         order_id=row["order_id"],
                     )
+                    if attempts == RECOVERY_ALERT_ATTEMPTS:
+                        push_alert.send_in_background(
+                            "Trading bot is stuck starting",
+                            "It cannot check an order from its last run, so it is not "
+                            "trading or managing positions. It keeps trying.",
+                        )
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 60.0)
     finally:
@@ -1008,6 +1026,12 @@ def _drop_unheld_positions(snapshot: Any) -> list[str]:
             trade_id=row["trade_id"],
             blotter_net_yes=net,
             kalshi_net_yes=actual,
+        )
+    if dropped:
+        push_alert.send_in_background(
+            "Trading bot is ignoring a position",
+            "Kalshi shows fewer contracts than the bot's records, so the bot is not "
+            "managing that position. Check it by hand.",
         )
     return dropped
 
@@ -1653,6 +1677,13 @@ async def _portfolio_risk_sync_loop(interval_seconds: float) -> None:
 
     while not _shutdown_event.is_set():
         try:
+            reason = portfolio_halt_reason()
+            if reason and _circuit_breaker:
+                _circuit_breaker.halt_for_portfolio(reason)
+        except Exception as exc:
+            # An unreadable gate already blocks entries.
+            logger.warning(f"Could not read the portfolio gate: {exc!r}")
+        try:
             if _portfolio_monitor:
                 snap = await _portfolio_monitor.refresh()
                 _portfolio_snapshot = snap
@@ -1769,10 +1800,11 @@ async def _session_exit_loop(
 
 async def kill_switch() -> None:
     """
-    Hard stop — called by CircuitBreaker when any risk limit is breached.
-    Cancels all open orders then sets the shutdown event.
+    Called by CircuitBreaker when any risk limit is breached. Stops buying for
+    good, keeps managing exits, and shuts down once nothing is left to manage.
     """
-    logger.risk_breach("kill switch activated — cancelling all orders and halting")
+    reason = "kill switch activated — no more buying, exits still managed"
+    logger.risk_breach(reason)
 
     # Write an out-of-band sentinel file *before* anything else. The
     # risk_breach line above goes through the buffered JSONL file handler
@@ -1782,13 +1814,85 @@ async def kill_switch() -> None:
     # then. It only records — it never cancels orders or flattens.
     try:
         from risk.kill_switch_alert import alert_kill_switch
-        alert_kill_switch("kill switch activated — cancelling all orders and halting")
+        alert_kill_switch(reason)
     except Exception as exc:  # pragma: no cover - alerting must never block the trip
         logger.error(f"kill_switch_alert failed: {exc}")
 
-    if _execution:
-        await _execution.cancel_all_orders()
-    _shutdown_event.set()
+    # The supervisor sends its own alert, once for all workers.
+    if not (_circuit_breaker and _circuit_breaker.portfolio_halt):
+        push_alert.send_in_background(
+            "Trading bot stopped buying",
+            "One strategy reached a loss limit. It keeps managing the positions it "
+            "holds and stops once it holds none.",
+        )
+    await _wind_down()
+
+
+WIND_DOWN_POLL_SECONDS: float = 5.0
+
+
+async def _wind_down() -> None:
+    """Keep entries off the book, and shut down once nothing is left to manage."""
+    while not _shutdown_event.is_set():
+        try:
+            await _cancel_resting_entries()
+            if not (_live_inventory_rows() or _pending_orders or _inflight_submits):
+                logger.shutdown(reason="risk limit reached and nothing left to manage")
+                _shutdown_event.set()
+                return
+        except Exception as exc:
+            logger.error(f"Wind-down check failed — trying again: {exc!r}")
+        try:
+            await asyncio.wait_for(_shutdown_event.wait(), WIND_DOWN_POLL_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def _cancel_resting_entries() -> None:
+    entries = [
+        (order_id, ctx.get("ticker", ""))
+        for order_id, ctx in _pending_orders.items()
+        if ctx.get("trade_type") in ("entry", "leg_1")
+    ]
+    for order_id, ticker in entries:
+        if order_id in _execution.open_orders:
+            await _execution.cancel_order(order_id, ticker=ticker)
+        if (
+            order_id not in _execution.open_orders
+            or order_id in _execution.missing_orders
+        ):
+            await _order_left_the_book(order_id)
+
+
+FEED_LOST_SECONDS: float = 300.0
+FEED_CHECK_SECONDS: float = 30.0
+
+
+async def _feed_alert_loop() -> None:
+    """Alert the phone when Kalshi's live feed stays silent, and when it returns."""
+    quiet_since = time.monotonic()  # no feed is expected without tickers
+    lost = False
+    while not _shutdown_event.is_set():
+        now = time.monotonic()
+        if not _ingestor.tickers:
+            quiet_since = now
+        silent = now - max(quiet_since, _ingestor.last_message_at) > FEED_LOST_SECONDS
+        if silent != lost:
+            if silent:
+                title = "Trading bot lost the live feed"
+                text = (
+                    "No prices from Kalshi for 5 minutes. The bot keeps reconnecting, "
+                    "but stop-losses may not trigger until it does."
+                )
+            else:
+                title, text = "Trading bot live feed is back", "Prices are arriving again."
+            # Offline, the alert fails too, so keep trying until it gets through.
+            if await asyncio.to_thread(push_alert.send, title, text):
+                lost = silent
+        try:
+            await asyncio.wait_for(_shutdown_event.wait(), FEED_CHECK_SECONDS)
+        except asyncio.TimeoutError:
+            pass
 
 
 # ── Background tasks ─────────────────────────────────────────────────────────
@@ -2970,6 +3074,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
     ingestor_task = None
     settlement_task = None
     alert_task = None
+    feed_alert_task = None
     risk_sync_task = None
     book_fallback_task = None
     fill_reconcile_task = None
@@ -3064,6 +3169,10 @@ async def main(args: argparse.Namespace | None = None) -> None:
                 ),
             ),
             name="rest_book_fallback",
+        )
+    if push_alert.enabled():
+        feed_alert_task = asyncio.create_task(
+            _keep_running("feed_alert", _feed_alert_loop), name="feed_alert"
         )
     fill_reconcile_task = None
     if config.FILL_RECONCILE_SECONDS > 0:
@@ -3266,6 +3375,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
         # Stop alert manager, portfolio risk sync, REST book fallback, and reconciler
         for task in (
             alert_task,
+            feed_alert_task,
             risk_sync_task,
             book_fallback_task,
             fill_reconcile_task,
@@ -3277,6 +3387,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
                 task.cancel()
         for task in (
             alert_task,
+            feed_alert_task,
             risk_sync_task,
             book_fallback_task,
             fill_reconcile_task,

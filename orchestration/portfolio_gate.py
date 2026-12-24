@@ -7,8 +7,8 @@ Workers read ``KALSHI_PORTFOLIO_GATE`` (sqlite). Missing env = fail-open so
 solo ``main.py --instance`` is unchanged. Hedges/stops are never gated here
 (``check_entry_allowed`` already skips non-entry phases).
 
-The gate never flattens and never sends orders. Supervisor halt is SIGINT
-(cancel resting only).
+The gate never flattens and never sends orders. A halt blocks new entries for
+good; workers cancel resting entries, manage their exits and stop once flat.
 """
 
 from __future__ import annotations
@@ -38,6 +38,14 @@ def check_portfolio_entry(ticker: str | None = None) -> tuple[bool, str]:
         return _check_limits(read_gate(gate_path), ticker)
     except Exception as exc:
         return False, f"portfolio gate unreadable: {exc}"
+
+
+def portfolio_halt_reason() -> str:
+    """Why the supervisor stopped all buying, or "" if it has not."""
+    path = os.environ.get(GATE_ENV, "").strip()
+    if not path or not Path(path).is_file():
+        return ""
+    return read_gate(path)["halt_reason"]
 
 
 def _check_limits(snapshot: dict[str, Any], ticker: str | None) -> tuple[bool, str]:
@@ -89,6 +97,7 @@ def init_gate(
         _put_meta(conn, "portfolio_id", portfolio_id)
         _put_meta(conn, "pause_entries", "0")
         _put_meta(conn, "pause_reason", "")
+        _put_meta(conn, "halt_reason", "")
         _put_meta(
             conn,
             "max_concurrent_positions",
@@ -114,6 +123,14 @@ def set_pause(path: str | Path, paused: bool, reason: str = "") -> None:
         _put_meta(conn, "pause_reason", reason if paused else "")
 
 
+def set_halt(path: str | Path, reason: str) -> None:
+    """Stop all buying until the supervisor is started again."""
+    with _conn(path) as conn:
+        _put_meta(conn, "pause_entries", "1")
+        _put_meta(conn, "pause_reason", reason)
+        _put_meta(conn, "halt_reason", reason)
+
+
 def read_gate(path: str | Path) -> dict[str, Any]:
     with _conn(path) as conn:
         meta = dict(conn.execute("SELECT k, v FROM meta").fetchall())
@@ -123,6 +140,7 @@ def read_gate(path: str | Path) -> dict[str, Any]:
         "portfolio_id": meta.get("portfolio_id") or "",
         "pause_entries": meta.get("pause_entries") == "1",
         "pause_reason": meta.get("pause_reason") or "",
+        "halt_reason": meta.get("halt_reason") or "",
         "max_concurrent_positions": _maybe_int(meta.get("max_concurrent_positions")),
         "daily_loss_limit_cents": _maybe_int(meta.get("daily_loss_limit_cents")),
         "worker_dbs": dbs,

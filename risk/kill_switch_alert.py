@@ -19,9 +19,9 @@ kill switch fires, independent of the logging pipeline, so:
 
 Scope — this module ONLY records an alert marker. It never cancels orders,
 never flattens positions, and never touches the trading process; that stays
-entirely inside ``CircuitBreaker`` / ``ExecutionManager.cancel_all_orders()``.
+entirely inside ``CircuitBreaker`` / ``main.kill_switch()``.
 Watcher scripts built on top of this must never call ``Stop-Process`` —
-shutdown is cooperative (cancel resting orders + exit), not a kill.
+the worker winds down by itself and may still be managing exits.
 """
 
 from __future__ import annotations

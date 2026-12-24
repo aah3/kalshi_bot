@@ -190,7 +190,7 @@ def supervise(tmp_path, monkeypatch):
     return supervisor, procs, run
 
 
-def test_risk_check_errors_retry_then_stop_workers(supervise, monkeypatch, capsys):
+def test_risk_check_errors_retry_then_stop_buying(supervise, monkeypatch, capsys):
     supervisor, procs, run = supervise
     calls = []
 
@@ -199,10 +199,11 @@ def test_risk_check_errors_retry_then_stop_workers(supervise, monkeypatch, capsy
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(supervisor, "evaluate_limits", locked)
-    result = run()
+    polls = []
+    result = run(should_stop=lambda: polls.append(1) or len(polls) > 8)
     assert len(calls) == supervisor.MAX_CHECK_FAILURES
     assert "risk checks keep failing" in result.reason
-    assert [p.signals for p in procs] == [1, 1]
+    assert "supervisor stop" in result.reason
 
 
 def test_supervisor_crash_stops_workers(supervise, monkeypatch):

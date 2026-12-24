@@ -320,6 +320,11 @@ class MarketIngestor:
     def tickers(self) -> list[str]:
         return list(self._tickers)
 
+    @property
+    def last_message_at(self) -> float:
+        """``time.monotonic()`` of the last WebSocket message, 0.0 before the first."""
+        return self._last_msg_monotonic
+
     def get_book(self, ticker: str) -> OrderBook | None:
         return self._books.get(ticker)
 

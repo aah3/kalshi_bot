@@ -4,6 +4,9 @@ orchestration/supervisor.py
 Phase 2 portfolio supervisor: launch N StrategyInstance workers, enforce
 schedule windows, and apply a shared risk gate.
 
+A breached loss limit stops buying for good but leaves the workers running, so
+exits stay managed. Each worker stops itself once it holds nothing.
+
 Shutdown is cooperative (SIGINT / CTRL_BREAK → workers cancel resting orders).
 This process never flattens leftover or operator positions, never auto-restarts
 workers, and never Stop-Process by default.
@@ -18,6 +21,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import zlib
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -34,6 +38,7 @@ from orchestration.portfolio_gate import (
     GATE_ENV,
     evaluate_limits,
     init_gate,
+    set_halt,
     set_pause,
 )
 from orchestration.schedule import (
@@ -41,8 +46,9 @@ from orchestration.schedule import (
     seconds_until_window,
     should_pause_entries,
 )
+from risk import push_alert
 
-# Consecutive failed risk checks before the supervisor stops the workers.
+# Consecutive failed risk checks before the supervisor stops all buying.
 MAX_CHECK_FAILURES = 5
 
 CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -205,6 +211,8 @@ def run_supervisor(
         child_env["KALSHI_ENV"] = portfolio.env
 
     log_dir = REPO_ROOT / "logs"
+    # A hash, because the name is sent to ntfy.
+    alarm = push_alert.SilenceAlarm(f"{zlib.crc32(portfolio.id.encode()):08x}")
     running: list[WorkerProc] = []
     try:
         for i, planned in enumerate(plan.workers):
@@ -213,9 +221,12 @@ def run_supervisor(
                 sleep_fn(portfolio.runtime.spawn_stagger_seconds)
 
         halt_reason = ""
+        halted = ""  # why buying stopped for good
+        halt_saved = False
         failures = 0
         reported: set[str] = set()
         while True:
+            alarm.check_in()
             if should_stop and should_stop():
                 halt_reason = "supervisor stop"
                 break
@@ -225,25 +236,30 @@ def run_supervisor(
                 break
             pause = should_pause_entries(portfolio.schedule, clock)
             try:
-                limits = evaluate_limits(
-                    worker_dbs=worker_dbs,
-                    max_concurrent_positions=portfolio.risk.max_concurrent_positions,
-                    daily_loss_limit_cents=portfolio.risk.daily_loss_limit_cents,
-                )
-                if limits["halt"]:
-                    halt_reason = limits["reason"]
-                    break
-                want_pause = pause or bool(limits["pause_entries"])
-                reason = pause_reason if pause else limits["reason"]
-                set_pause(plan.gate_path, want_pause, reason)
+                if not halted:
+                    limits = evaluate_limits(
+                        worker_dbs=worker_dbs,
+                        max_concurrent_positions=portfolio.risk.max_concurrent_positions,
+                        daily_loss_limit_cents=portfolio.risk.daily_loss_limit_cents,
+                    )
+                    if limits["halt"]:
+                        halted = limits["reason"]
+                        _report_halt(halted, "A loss limit was reached.")
+                    else:
+                        want_pause = pause or bool(limits["pause_entries"])
+                        reason = pause_reason if pause else limits["reason"]
+                        set_pause(plan.gate_path, want_pause, reason)
+                if halted and not halt_saved:
+                    set_halt(plan.gate_path, halted)
+                    halt_saved = True
                 failures = 0
             except (sqlite3.Error, OSError) as exc:
                 # A locked database usually clears; unchecked limits must not last.
                 failures += 1
                 _warn(f"risk check failed ({failures}/{MAX_CHECK_FAILURES}): {exc!r}")
-                if failures >= MAX_CHECK_FAILURES:
-                    halt_reason = f"risk checks keep failing: {exc}"
-                    break
+                if failures >= MAX_CHECK_FAILURES and not halted:
+                    halted = f"risk checks keep failing: {exc}"
+                    _report_halt(halted, "The loss limits could not be checked.")
 
             for worker in running:
                 name = worker.planned.instance_id
@@ -254,6 +270,12 @@ def run_supervisor(
                         f"worker {name} exited with code {code} and will not restart; "
                         "nothing is managing any position it left open"
                     )
+                    if code != 0:
+                        push_alert.send_in_background(
+                            "Trading bot strategy crashed",
+                            "One strategy stopped and will not restart. Nothing is "
+                            "managing any position it left open.",
+                        )
 
             alive = [w for w in running if w.proc.poll() is None]
             if not alive:
@@ -266,18 +288,36 @@ def run_supervisor(
 
         _interrupt_all(running)
         _wait_all(running, sleep_fn=sleep_fn)
-        halt_reason = halt_reason or "stopped"
+        halt_reason = "; ".join(filter(None, [halted, halt_reason]))
         stuck = [w.planned.instance_id for w in running if w.proc.poll() is None]
         if stuck:
             halt_reason += f"; still running after the stop signal: {', '.join(stuck)}"
             _warn(halt_reason)
+            push_alert.send_in_background(
+                "Trading bot did not stop",
+                "A strategy is still running after it was told to stop.",
+            )
+        alarm.cancel()
         return SupervisorResult(1 if stuck else 0, halt_reason, spawned=len(running))
     except BaseException:
         # Never leave workers trading with nobody checking the shared limits.
         _interrupt_all(running)
+        push_alert.send_in_background(
+            "Trading bot stopped with an error",
+            "The supervisor crashed and stopped every strategy. Nothing is managing "
+            "any open position.",
+        )
         raise
     finally:
         _close_logs(running)
+
+
+def _report_halt(reason: str, cause: str) -> None:
+    _warn(f"no more buying: {reason}; exits are still managed")
+    push_alert.send_in_background(
+        "Trading bot stopped buying",
+        f"{cause} It keeps managing the positions it holds and stops once it holds none.",
+    )
 
 
 def _warn(message: str) -> None:
@@ -353,6 +393,9 @@ def main(argv: list[str] | None = None) -> int:
             if confirm != "YES":
                 print("Aborted.")
                 return 0
+
+    if not push_alert.enabled():
+        print(f"phone alerts: off ({push_alert.TOPIC_ENV} is not set)")
 
     stop = {"flag": False}
 

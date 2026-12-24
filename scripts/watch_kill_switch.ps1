@@ -14,9 +14,8 @@
 
   This script is READ-ONLY with respect to the trading process:
     - It NEVER calls Stop-Process.
-    - It NEVER cancels orders or flattens positions -- that is already done
-      by the bot's own CircuitBreaker -> ExecutionManager.cancel_all_orders()
-      before this script would even see the alert.
+    - It NEVER cancels orders or flattens positions -- the bot cancels its own
+      resting entries and keeps managing exits.
     - It only observes and notifies (console banner + beep; best-effort
       Windows toast if BurntToast is installed).
 
@@ -79,7 +78,7 @@ function Send-KillSwitchAlert {
     Write-Host "  source: $Source"
     Write-Host "  reason: $Reason"
     Write-Host "  time:   $(Get-Date -Format o)"
-    Write-Host "  Orders were cancelled by the bot itself; this watcher did not"
+    Write-Host "  The bot stopped buying and still manages exits; this watcher did not"
     Write-Host "  touch the process. Positions are NOT flattened -- check"
     Write-Host "  'tools/trade.py portfolio' and decide manually."
     Write-Host ""
