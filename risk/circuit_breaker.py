@@ -20,13 +20,13 @@ When tripped, the circuit breaker:
 """
 
 import asyncio
-import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Coroutine
 
 import config
 from logging_.structured_logger import logger
+from risk.trading_day import trading_day_start
 from strategy.base_strategy import Signal
 
 try:
@@ -70,8 +70,8 @@ class CircuitBreaker:
         # P&L tracking
         self._peak_equity      = 0           # highest total portfolio value seen (cents)
         self._realised_pnl     = 0           # cumulative P&L this session
-        self._daily_pnl        = 0           # resets at start of each day
-        self._day_start_epoch  = self._today_epoch()
+        self._daily_pnl        = 0           # resets at start of each trading day
+        self._day_start        = trading_day_start()
         self._session_start_equity: int | None = None  # set on first portfolio sync
         self._last_portfolio_equity: int | None = None  # from last sync_from_portfolio
         # Sleeve session-loss: blotter-owned tickers only. Whole-account marks
@@ -243,9 +243,9 @@ class CircuitBreaker:
         else:
             pnl = (pos.entry_price - exit_price) * (pos.size_cents // max(100 - pos.entry_price, 1))
 
+        self._refresh_daily_pnl()   # roll the day first so this close is kept
         self._realised_pnl += pnl
         self._daily_pnl    += pnl
-        self._refresh_daily_pnl()
         self._check_drawdown()   # evaluate daily loss limit after every close
 
     def mark_to_market(self, ticker: str, current_price: int) -> None:
@@ -330,6 +330,7 @@ class CircuitBreaker:
         return account_equity - self._session_start_equity
 
     def _check_drawdown(self) -> None:
+        self._refresh_daily_pnl()   # sleeve session P&L below includes _daily_pnl
         equity = (
             self._last_portfolio_equity
             if self._last_portfolio_equity is not None
@@ -361,7 +362,6 @@ class CircuitBreaker:
             )
             return
 
-        self._refresh_daily_pnl()
         if self._daily_pnl < -config.DAILY_LOSS_LIMIT_CENTS:
             self._trip(
                 reason="daily loss limit exceeded",
@@ -378,16 +378,8 @@ class CircuitBreaker:
         asyncio.create_task(self._kill_switch())
 
     def _refresh_daily_pnl(self) -> None:
-        """Reset daily P&L counter if we've crossed into a new day."""
-        today = self._today_epoch()
-        if today > self._day_start_epoch:
-            self._daily_pnl     = 0
-            self._day_start_epoch = today
-
-    @staticmethod
-    def _today_epoch() -> int:
-        """Return the Unix epoch of midnight today (UTC)."""
-        now = time.gmtime()
-        return int(time.mktime(time.struct_time(
-            (now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, 0)
-        )))
+        """Reset daily P&L counter if we've crossed into a new trading day."""
+        today = trading_day_start()
+        if today > self._day_start:
+            self._daily_pnl = 0
+            self._day_start = today
