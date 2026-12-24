@@ -118,6 +118,9 @@ _live_rules = None
 _portfolio_snapshot = None  # latest exchange-backed snapshot (risk sync)
 _CONCURRENT_SKIP_LOG_INTERVAL_S = 60.0
 _concurrent_skip_log_at: dict[str, float] = {}
+# Consecutive "not found" answers when a stop cancels its resting take-profit.
+MAX_EXIT_CANCEL_FAILURES = 3
+_exit_cancel_failures: dict[str, int] = {}  # order_id -> count
 
 
 def _rollback_pending_entry(ticker: str) -> None:
@@ -276,6 +279,31 @@ def _log_concurrent_skip(ticker: str, open_count: int) -> None:
         max_concurrent=_max_concurrent_positions,
         reason="max_concurrent",
     )
+
+
+def _is_round_trip_strategy() -> bool:
+    from strategy.high_prob_strategy import HighProbStrategy
+    from strategy.mean_reversion_strategy import MeanReversionStrategy
+
+    return isinstance(_strategy, (HighProbStrategy, MeanReversionStrategy))
+
+
+def _exit_cancel_should_retry(order_id: str) -> bool:
+    """
+    After a failed take-profit cancel, return False once the order must be gone.
+
+    Kalshi answers 404 when an order already filled, expired, or was cancelled,
+    so waiting for a successful cancel would block the stop-loss forever. A few
+    tries leave time for a late fill to arrive. Other failures (rate limit,
+    network) always retry, because the order may still be live.
+    """
+    if order_id not in getattr(_execution, "missing_orders", ()):
+        return True
+    failures = _exit_cancel_failures.pop(order_id, 0) + 1
+    if failures >= MAX_EXIT_CANCEL_FAILURES:
+        return False
+    _exit_cancel_failures[order_id] = failures
+    return True
 
 
 def _rollback_pending_exit(ticker: str, phase: str) -> None:
@@ -555,8 +583,22 @@ async def on_tick(tick: dict[str, Any]) -> None:
 
     cancel_order_id = meta.get("cancel_order_id")
     if cancel_order_id and _execution:
-        cancelled = await _execution.cancel_order(cancel_order_id)
-        if not cancelled:
+        cancelled = await _execution.cancel_order(cancel_order_id, ticker=ticker)
+        if cancelled:
+            _exit_cancel_failures.pop(cancel_order_id, None)
+        elif (
+            phase == "stop_loss"
+            and _is_round_trip_strategy()
+            and not _exit_cancel_should_retry(cancel_order_id)
+        ):
+            logger.warning(
+                "Take-profit cancel kept failing — treating it as gone, sending stop",
+                ticker=ticker,
+                cancel_order_id=cancel_order_id,
+                consecutive_failures=MAX_EXIT_CANCEL_FAILURES,
+                strategy=signal_obj.strategy,
+            )
+        else:
             # Never submit the replacement while the prior resting order may
             # still be live — that is exactly how duplicate stop/hedge orders
             # pile up (the abandoned-order leak seen in production). Roll back
@@ -573,11 +615,10 @@ async def on_tick(tick: dict[str, Any]) -> None:
             elif phase == "hedge":
                 _rollback_pending_hedge(ticker)
             elif phase in ("exit", "stop_loss"):
-                from strategy.high_prob_strategy import HighProbStrategy
-                from strategy.mean_reversion_strategy import MeanReversionStrategy
-
-                if isinstance(_strategy, (HighProbStrategy, MeanReversionStrategy)):
-                    _rollback_pending_exit(ticker, phase)
+                if _is_round_trip_strategy():
+                    # Put the take-profit id back so the next tick retries this
+                    # cancel instead of posting a second take-profit.
+                    _restore_suppressed_stop(ticker, meta)
                 elif phase == "stop_loss":
                     _rollback_pending_stop(ticker)
             return

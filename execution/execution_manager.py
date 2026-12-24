@@ -57,6 +57,7 @@ class ExecutionManager:
         self._open_orders: dict[str, dict] = {}   # order_id -> order metadata
         self._token_task: asyncio.Task | None = None
         self.jurisdiction_blocked = False
+        self.missing_orders: set[str] = set()     # cancels answered 404
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -262,6 +263,8 @@ class ExecutionManager:
                     self._open_orders.pop(order_id, None)
                     logger.info("Order cancelled", order_id=order_id)
                 else:
+                    if resp.status == 404:
+                        self.missing_orders.add(order_id)
                     text = await resp.text()
                     logger.warning(
                         f"Cancel failed: HTTP {resp.status}",

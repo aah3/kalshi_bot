@@ -139,6 +139,7 @@ class HighProbPosition:
 
     entry_price_cents: int = 0
     entry_stake_cents: int = 0
+    entry_contracts: int = 0
     entry_order_id: str = ""
     entry_vig_cents: int = 0
 
@@ -251,6 +252,7 @@ class HighProbStrategy(BaseStrategy):
         pos = HighProbPosition(ticker=ticker)
         pos.entry_price_cents = int(entry_price_cents)
         pos.entry_stake_cents = int(entry_stake_cents)
+        pos.entry_contracts = max(pos.entry_stake_cents // max(pos.entry_price_cents, 1), 1)
         pos.take_profit_price = self._resolve_take_profit_price(
             pos.entry_price_cents, pos.entry_vig_cents,
         )
@@ -425,6 +427,9 @@ class HighProbStrategy(BaseStrategy):
         if pos.state == PositionState.WATCHING and side == Side.YES.value:
             pos.entry_price_cents = price
             pos.entry_stake_cents = size_c or self._stake_cents
+            pos.entry_contracts = int(fill.get("contracts") or 0) or max(
+                pos.entry_stake_cents // max(price, 1), 1,
+            )
             pos.entry_order_id = order_id
             pos.take_profit_price = self._resolve_take_profit_price(
                 price, pos.entry_vig_cents,
@@ -624,12 +629,11 @@ class HighProbStrategy(BaseStrategy):
         if best_ask is None:
             return None  # caller should pass normalize_tick_sides output
 
-        # Resting take-profit: sell YES at target (passive by default)
+        # Resting take-profit: always GTC. The target is normally above the bid,
+        # so an IOC (cross_spread / market exit modes) would expire unfilled and
+        # leave a dead order id for the stop to cancel.
         if emit_tp and not pos.tp_order_sent:
             tp_price = pos.take_profit_price
-            _, order_type, tif = resolve_yes_sell(
-                self._exit_mode, best_bid, best_ask, self._limit_offset,
-            )
             if (
                 self._tp_style == TakeProfitStyle.AT_ASK
                 and self._exit_mode == EntryPriceMode.PASSIVE
@@ -638,8 +642,8 @@ class HighProbStrategy(BaseStrategy):
             return self._exit_signal(
                 pos,
                 limit_price=tp_price,
-                order_type=order_type,
-                time_in_force=tif,
+                order_type="limit",
+                time_in_force="gtc",
                 phase="exit",
                 reason="resting_take_profit",
                 spread=spread,
@@ -696,7 +700,8 @@ class HighProbStrategy(BaseStrategy):
             pos.stop_order_sent = True
         pos.state = PositionState.EXIT_PENDING
 
-        contracts_value = pos.entry_stake_cents
+        # Size by contracts held: stake // exit price oversells once price drops.
+        contracts_value = pos.entry_contracts * limit_price
         vig_proxy = max(spread / 2.0, 0.5) / 100.0
         exit_prob = limit_price / 100.0
         edge = exit_prob - (pos.entry_price_cents / 100.0)
@@ -722,6 +727,8 @@ class HighProbStrategy(BaseStrategy):
             "exit_reason":       reason,
             "entry_price_cents": pos.entry_price_cents,
             "post_fill_mode":    self._post_fill_mode.value,
+            # The bid may already be at the target; post_only would be rejected.
+            "post_only":         False,
         }
         if cancel_order_id:
             meta["cancel_order_id"] = cancel_order_id
