@@ -224,6 +224,20 @@ def test_example_hp_prod_yaml_loads():
     assert "KXNFLGAME" in criteria.series_prefixes
 
 
+def test_hp_prod_yaml_buys_up_to_84c_only():
+    from strategy.factory import build_strategy
+
+    root = Path(__file__).resolve().parents[1]
+    inst = load_strategy_instance(
+        root / "config" / "instances" / "hp_sports_favorites.prod.yaml"
+    )
+    for ask, enters in ((84, True), (85, False)):
+        strat = build_strategy(inst.strategy, ["T"], **build_strategy_kwargs(inst))
+        strat.add_watch_ticker("T")
+        tick = {"ticker": "T", "best_bid": ask - 1, "best_ask": ask, "spread": 1}
+        assert (strat.evaluate(tick) is not None) is enters, ask
+
+
 def test_runtime_max_minutes_from_yaml():
     data = _minimal_gu()
     data["runtime"] = {"quiet": True, "max_runtime_minutes": 90}
