@@ -4,6 +4,7 @@ Production-grade automated trading system for [Kalshi](https://kalshi.com) binar
 
 ### Recent updates
 
+- **Live score recorder (2026-12-24)** — `tools/live_score_shadow.py` saves live basketball scores and prices side by side, measures how late the score reaches us, and logs practice trades. It places nothing. See [docs/LIVE_SCORE_SHADOW.md](docs/LIVE_SCORE_SHADOW.md).
 - **Practice-only parlay pricer (2026-12-24)** — `tools/parlay_shadow.py` records live parlay (combo) requests and what we would have charged, then scores that against the price paid and the result. It places nothing. See [docs/PARLAY_SHADOW.md](docs/PARLAY_SHADOW.md).
 - **Runtime data dir (2026-12-20)** — blotter SQLite, JSONL logs, WAL files, kill-switch sentinels, and portfolio gates live in [`data/`](data/README.md) (`KALSHI_DATA_DIR`, default `data`). Root leftovers fall back until you stop the process and run `.\scripts\migrate_runtime_data.ps1`. Operator status commands: [docs/RUNTIME_DATA.md](docs/RUNTIME_DATA.md).
 - **Portfolio supervisor (2026-12-20)** — `python -m orchestration.supervisor` launches N `--instance` workers with a shared SQLite entry gate and schedule windows. Prod runner: `.\scripts\run_portfolio_prod.ps1`. Shutdown still cancels resting only (does not flatten). Dual $1 sports sleeves: GU (`gu_sports_underdog`) + HP (`hp_sports_favorites`).

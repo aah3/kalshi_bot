@@ -57,6 +57,7 @@ _CONFIG_CONSUMER_MODULES = (
     "risk.circuit_breaker",
     "orchestration.instance_adapter",
     "tools.parlay_shadow",
+    "tools.live_score_shadow",
 )
 
 
