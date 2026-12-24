@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -40,6 +41,9 @@ from orchestration.schedule import (
     seconds_until_window,
     should_pause_entries,
 )
+
+# Consecutive failed risk checks before the supervisor stops the workers.
+MAX_CHECK_FAILURES = 5
 
 CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
@@ -209,6 +213,8 @@ def run_supervisor(
                 sleep_fn(portfolio.runtime.spawn_stagger_seconds)
 
         halt_reason = ""
+        failures = 0
+        reported: set[str] = set()
         while True:
             if should_stop and should_stop():
                 halt_reason = "supervisor stop"
@@ -218,17 +224,36 @@ def run_supervisor(
                 halt_reason = "schedule window ended"
                 break
             pause = should_pause_entries(portfolio.schedule, clock)
-            limits = evaluate_limits(
-                worker_dbs=worker_dbs,
-                max_concurrent_positions=portfolio.risk.max_concurrent_positions,
-                daily_loss_limit_cents=portfolio.risk.daily_loss_limit_cents,
-            )
-            if limits["halt"]:
-                halt_reason = limits["reason"]
-                break
-            want_pause = pause or bool(limits["pause_entries"])
-            reason = pause_reason if pause else limits["reason"]
-            set_pause(plan.gate_path, want_pause, reason)
+            try:
+                limits = evaluate_limits(
+                    worker_dbs=worker_dbs,
+                    max_concurrent_positions=portfolio.risk.max_concurrent_positions,
+                    daily_loss_limit_cents=portfolio.risk.daily_loss_limit_cents,
+                )
+                if limits["halt"]:
+                    halt_reason = limits["reason"]
+                    break
+                want_pause = pause or bool(limits["pause_entries"])
+                reason = pause_reason if pause else limits["reason"]
+                set_pause(plan.gate_path, want_pause, reason)
+                failures = 0
+            except (sqlite3.Error, OSError) as exc:
+                # A locked database usually clears; unchecked limits must not last.
+                failures += 1
+                _warn(f"risk check failed ({failures}/{MAX_CHECK_FAILURES}): {exc!r}")
+                if failures >= MAX_CHECK_FAILURES:
+                    halt_reason = f"risk checks keep failing: {exc}"
+                    break
+
+            for worker in running:
+                name = worker.planned.instance_id
+                code = worker.proc.poll()
+                if code is not None and name not in reported:
+                    reported.add(name)
+                    _warn(
+                        f"worker {name} exited with code {code} and will not restart; "
+                        "nothing is managing any position it left open"
+                    )
 
             alive = [w for w in running if w.proc.poll() is None]
             if not alive:
@@ -241,9 +266,22 @@ def run_supervisor(
 
         _interrupt_all(running)
         _wait_all(running, sleep_fn=sleep_fn)
-        return SupervisorResult(0, halt_reason or "stopped", spawned=len(running))
+        halt_reason = halt_reason or "stopped"
+        stuck = [w.planned.instance_id for w in running if w.proc.poll() is None]
+        if stuck:
+            halt_reason += f"; still running after the stop signal: {', '.join(stuck)}"
+            _warn(halt_reason)
+        return SupervisorResult(1 if stuck else 0, halt_reason, spawned=len(running))
+    except BaseException:
+        # Never leave workers trading with nobody checking the shared limits.
+        _interrupt_all(running)
+        raise
     finally:
         _close_logs(running)
+
+
+def _warn(message: str) -> None:
+    print(f"supervisor: {message}", file=sys.stderr, flush=True)
 
 
 def interrupt_process(proc: subprocess.Popen) -> None:

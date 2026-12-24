@@ -30,7 +30,7 @@ import os
 import signal
 import sys
 import time
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import config
 from credentials.credential_manager import CredentialManager
@@ -44,6 +44,7 @@ from metrics.metrics_store import MetricsStore
 from metrics.settlement import SettlementWatcher
 from risk.alert_manager import AlertManager
 from risk.circuit_breaker import CircuitBreaker
+from orchestration.instance_lock import acquire_instance_lock
 from risk.entry_gates import check_entry_allowed, check_stop_loss_allowed
 from discovery.discovery_presets import (
     STRATEGY_DISCOVERY_PRESETS,
@@ -99,6 +100,7 @@ _circuit_breaker:    CircuitBreaker    | None = None
 _strategy:           BaseStrategy      | None = None
 _store:              MetricsStore      | None = None
 _shutdown_event = asyncio.Event()
+_instance_lock = None  # held for the life of the process
 _auto_take_profit: bool = False
 _instance_id: str | None = None
 _universe_manager = None  # orchestration.universe_manager.UniverseManager | None
@@ -1469,11 +1471,51 @@ async def kill_switch() -> None:
     _shutdown_event.set()
 
 
+# ── Background tasks ─────────────────────────────────────────────────────────
+
+TASK_RESTART_BASE_SECONDS: float = 1.0
+TASK_RESTART_MAX_SECONDS: float = 60.0
+
+
+async def _keep_running(name: str, start: Callable[[], Awaitable[None]]) -> None:
+    """
+    Run a background loop, restarting it if it raises.
+
+    Nothing awaits these tasks before shutdown, so an uncaught error would end
+    one silently while the bot still looked alive.
+    """
+    delay = TASK_RESTART_BASE_SECONDS
+    while True:
+        started = time.monotonic()
+        try:
+            await start()
+            return
+        except Exception as exc:
+            if time.monotonic() - started > TASK_RESTART_MAX_SECONDS:
+                delay = TASK_RESTART_BASE_SECONDS
+            logger.error(
+                f"Background task crashed — restarting: {exc!r}",
+                task=name,
+                restart_in_s=delay,
+            )
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, TASK_RESTART_MAX_SECONDS)
+
+
 # ── OS signal handler ─────────────────────────────────────────────────────────
 
 def _handle_signal(sig, frame) -> None:
     logger.shutdown(reason=f"OS signal {sig} received")
     _shutdown_event.set()
+
+
+def _install_signal_handlers() -> None:
+    signal.signal(signal.SIGINT,  _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+    # The supervisor stops workers with CTRL_BREAK on Windows. Unhandled, that
+    # kills the process before it can cancel resting orders.
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, _handle_signal)
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -2332,6 +2374,10 @@ async def _resolve_tickers(args: argparse.Namespace, instance=None) -> list[str]
     credentials = CredentialManager()
     rate_limiter = RateLimiter()
 
+    # With a refresh loop, an empty or failed first scan is not fatal: the loop
+    # scans again, and leftover positions still need their stop managed.
+    can_wait = instance is not None and bool(instance.universe.refresh_seconds)
+
     if args.discover_only:
         tickers, markets = await discover_with_details(
             credentials, rate_limiter, criteria
@@ -2343,15 +2389,22 @@ async def _resolve_tickers(args: argparse.Namespace, instance=None) -> list[str]
         print(f"\n  KALSHI_TICKERS=\"{','.join(tickers)}\"\n")
         sys.exit(0)
 
-    tickers, markets = await discover_with_details(
-        credentials, rate_limiter, criteria
-    )
+    try:
+        tickers, markets = await discover_with_details(
+            credentials, rate_limiter, criteria
+        )
+    except Exception as exc:
+        if not can_wait:
+            raise
+        logger.error(f"First discovery scan failed — starting without markets: {exc!r}")
+        return []
     from discovery.market_registry import set_markets
 
     set_markets(markets)
     if not tickers:
         _log_discovery_empty(criteria, markets, discover_only=False)
-        sys.exit(1)
+        if not can_wait:
+            sys.exit(1)
     return tickers
 
 
@@ -2382,6 +2435,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
     global _portfolio_monitor, _alert_manager, _session_monitor
     global _max_concurrent_positions, _live_rules, _portfolio_snapshot
     global _auto_take_profit, _instance_id, _universe_manager, _session_tickers
+    global _instance_lock
 
     if args is None:
         args = parse_args()
@@ -2446,7 +2500,13 @@ async def main(args: argparse.Namespace | None = None) -> None:
     )
 
     tickers = await _resolve_tickers(args, instance)
-    if not tickers:
+    waiting_for_markets = (
+        not tickers
+        and instance is not None
+        and instance.universe.mode in ("discover", "hybrid")
+        and bool(instance.universe.refresh_seconds)
+    )
+    if not tickers and not waiting_for_markets:
         logger.error(
             "No tickers configured — set KALSHI_TICKERS, pass --tickers, "
             f"use --discover (defaults to {DEFAULT_DISCOVER_CATEGORY}), "
@@ -2528,6 +2588,13 @@ async def main(args: argparse.Namespace | None = None) -> None:
     # ── Instantiate all modules ───────────────────────────────────────────────
     credentials      = CredentialManager()
     rate_limiter     = RateLimiter()
+    _instance_lock   = acquire_instance_lock(config.DB_PATH)
+    if _instance_lock is None:
+        logger.error(
+            "Another worker is already running on this database — not starting",
+            db_path=config.DB_PATH,
+        )
+        sys.exit(1)
     _store           = MetricsStore(db_path=config.DB_PATH)
     _blotter         = Blotter(db_path=config.DB_PATH)
     leftover_tickers = _restore_strategy_positions_from_blotter()
@@ -2571,8 +2638,7 @@ async def main(args: argparse.Namespace | None = None) -> None:
     )
 
     # ── OS signal handlers ────────────────────────────────────────────────────
-    signal.signal(signal.SIGINT,  _handle_signal)
-    signal.signal(signal.SIGTERM, _handle_signal)
+    _install_signal_handlers()
 
     # ── Start services ────────────────────────────────────────────────────────
     await _execution.start()
@@ -2629,17 +2695,24 @@ async def main(args: argparse.Namespace | None = None) -> None:
 
     # Background tasks
     settlement_task = asyncio.create_task(
-        _settlement_watcher.run(), name="settlement_watcher"
+        _keep_running("settlement_watcher", _settlement_watcher.run),
+        name="settlement_watcher",
     )
     alert_task = asyncio.create_task(
-        _alert_manager.run(
-            monitor=_portfolio_monitor,
-            interval_seconds=ALERT_INTERVAL_SECONDS,
+        _keep_running(
+            "alert_manager",
+            lambda: _alert_manager.run(
+                monitor=_portfolio_monitor,
+                interval_seconds=ALERT_INTERVAL_SECONDS,
+            ),
         ),
         name="alert_manager",
     )
     risk_sync_task = asyncio.create_task(
-        _portfolio_risk_sync_loop(config.PORTFOLIO_RISK_SYNC_SECONDS),
+        _keep_running(
+            "portfolio_risk_sync",
+            lambda: _portfolio_risk_sync_loop(config.PORTFOLIO_RISK_SYNC_SECONDS),
+        ),
         name="portfolio_risk_sync",
     )
     book_fallback_task = None
@@ -2648,27 +2721,33 @@ async def main(args: argparse.Namespace | None = None) -> None:
     )
     if rest_book_client and config.WS_BOOK_REST_FALLBACK_SECONDS > 0:
         book_fallback_task = asyncio.create_task(
-            run_rest_book_fallback_loop(
-                ingestor=_ingestor,
-                market_client=rest_book_client,
-                shutdown_event=_shutdown_event,
+            _keep_running(
+                "rest_book_fallback",
+                lambda: run_rest_book_fallback_loop(
+                    ingestor=_ingestor,
+                    market_client=rest_book_client,
+                    shutdown_event=_shutdown_event,
+                ),
             ),
             name="rest_book_fallback",
         )
     fill_reconcile_task = None
     if config.FILL_RECONCILE_SECONDS > 0:
         fill_reconcile_task = asyncio.create_task(
-            run_fill_reconciliation_loop(
-                fetch_fills=lambda: _portfolio_monitor.fetch_fills(limit=100),
-                on_fill=on_fill_received,
-                known_order_ids=_known_order_ids,
-                shutdown_event=_shutdown_event,
-                interval_seconds=config.FILL_RECONCILE_SECONDS,
+            _keep_running(
+                "fill_reconciler",
+                lambda: run_fill_reconciliation_loop(
+                    fetch_fills=lambda: _portfolio_monitor.fetch_fills(limit=100),
+                    on_fill=on_fill_received,
+                    known_order_ids=_known_order_ids,
+                    shutdown_event=_shutdown_event,
+                    interval_seconds=config.FILL_RECONCILE_SECONDS,
+                ),
             ),
             name="fill_reconciler",
         )
     ingestor_task = asyncio.create_task(
-        _ingestor.run(), name="market_ingestor"
+        _keep_running("market_ingestor", _ingestor.run), name="market_ingestor"
     )
 
     monitor_task = None
@@ -2691,7 +2770,8 @@ async def main(args: argparse.Namespace | None = None) -> None:
             clear_screen=not args.monitor_no_clear,
         )
         monitor_task = asyncio.create_task(
-            _session_monitor.run(), name="session_monitor"
+            _keep_running("session_monitor", _session_monitor.run),
+            name="session_monitor",
         )
 
     if args.exit_on_settle or args.exit_when_flat:
@@ -2741,7 +2821,10 @@ async def main(args: argparse.Namespace | None = None) -> None:
             on_watchlist_changed=_on_watchlist_changed,
         )
         universe_task = asyncio.create_task(
-            _universe_manager.run_loop(_shutdown_event),
+            _keep_running(
+                "universe_refresh",
+                lambda: _universe_manager.run_loop(_shutdown_event),
+            ),
             name="universe_refresh",
         )
 

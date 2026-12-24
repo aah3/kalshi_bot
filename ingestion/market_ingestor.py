@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Coroutine
 
 import websockets
-from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
+from websockets.exceptions import ConnectionClosedOK
 
 import config
 from discovery.orderbook_parse import (
@@ -390,12 +390,17 @@ class MarketIngestor:
         """Connect to the WebSocket and process messages until cancelled."""
         self._running = True
         while self._running:
+            if not self._tickers:
+                await asyncio.sleep(1.0)  # nothing to stream until discovery adds one
+                continue
             try:
                 await self._connect_and_stream()
                 self._reconnect_delay = self._RECONNECT_BASE_DELAY  # reset on clean exit
-            except (ConnectionClosedError, OSError, TypeError) as exc:
+            except Exception as exc:
+                # Includes a refused handshake (HTTP 401/429/5xx), which is not an
+                # OSError: whatever broke, the only safe move is to reconnect.
                 logger.warning(
-                    f"WS disconnected: {exc} — reconnecting in {self._reconnect_delay:.1f}s",
+                    f"WS disconnected: {exc!r} — reconnecting in {self._reconnect_delay:.1f}s",
                     reconnect_delay=self._reconnect_delay,
                 )
                 await asyncio.sleep(self._reconnect_delay)
@@ -509,7 +514,14 @@ class MarketIngestor:
             except ConnectionClosedOK:
                 return
             self._mark_message()
-            await self._handle_message(raw_message)
+            self._reconnect_delay = self._RECONNECT_BASE_DELAY
+            try:
+                await self._handle_message(raw_message)
+            except Exception as exc:
+                logger.error(
+                    f"Could not process WebSocket message: {exc!r}",
+                    raw=str(raw_message)[:200],
+                )
 
     async def _subscribe(self, ws) -> None:
         """Send subscription commands for all tickers."""
