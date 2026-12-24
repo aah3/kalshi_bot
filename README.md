@@ -819,6 +819,13 @@ python tools/replay.py replay --input data/session.jsonl --strategy mean_reversi
   --mr-trade-direction long --mr-entry-deviation 5
 ```
 
+The summary reports two P&L figures, both after fees:
+
+- **Realised net P&L:** hedges, stops, and take-profits that filled.
+- **Still open:** contracts held when the recording ends, marked at the last bid. Recordings carry no settlement result, so hold-to-settlement trades show up here.
+
+Orders that cross the book fill at the best price. GTC orders rest and fill at their limit once the book reaches them. IOC orders that do not cross are dropped. Book depth, queue position, latency, and the second leg of `arb` trades are not simulated.
+
 ---
 
 ## Troubleshooting

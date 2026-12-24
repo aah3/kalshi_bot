@@ -69,13 +69,17 @@ import os
 import sys
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
+from ingestion.market_ingestor import OrderBook
 from metrics.fees import trading_fee_cents
+from strategy.base_strategy import Signal
 
 
 # ── Recorder ──────────────────────────────────────────────────────────────────
@@ -162,13 +166,53 @@ async def record(
 
 # ── Replay engine ─────────────────────────────────────────────────────────────
 
+def _iso(ts_us: int) -> str:
+    return datetime.fromtimestamp(ts_us / 1_000_000, tz=timezone.utc).isoformat()
+
+
+@dataclass
+class SimPosition:
+    """Contracts held on one market. ``cost_cents`` includes the fees paid to open."""
+    side:       str
+    contracts:  int
+    cost_cents: int
+
+    def release(self, contracts: int) -> int:
+        """Remove ``contracts`` and return their share of the cost."""
+        cost = self.cost_cents * contracts // self.contracts
+        self.contracts  -= contracts
+        self.cost_cents -= cost
+        return cost
+
+
+@dataclass
+class RestingOrder:
+    """A simulated GTC limit order waiting for the book to reach it."""
+    signal:    Signal
+    contracts: int
+    record:    dict[str, Any]
+
+
 class ReplayEngine:
     """
     Feeds recorded WebSocket messages through the strategy stack offline.
 
-    Simulates fills: if a signal's limit_price >= best_ask (for YES) or
-    <= best_bid complement (for NO), the order is considered filled immediately.
-    This models aggressive/crossing limit orders realistically.
+    Fill model (prices are in the order's own side, YES or NO):
+      - An order that crosses the book fills at once at the touch: buys at the
+        ask, sells at the bid.
+      - A GTC order that does not cross rests, and fills at its limit price once
+        the opposite side of the book reaches it.
+      - An IOC or market order that does not cross is dropped.
+      - Fees follow metrics/fees.py: the taker rate for orders that cross, the
+        maker rate for orders that rested.
+
+    P&L: buying NO against held YES (or the reverse) closes pairs worth 100c,
+    as Kalshi nets them. Contracts still held at the end are not realised; the
+    summary reports them separately, marked at the last bid.
+
+    Not modelled: book depth, queue position, latency, market settlement, and
+    the second leg of ``arb`` trades. Timers inside the strategies (such as stop
+    escalation) run on wall-clock time, not recorded time.
     """
 
     def __init__(
@@ -190,10 +234,11 @@ class ReplayEngine:
         self.total_pnl_cents   = 0
 
         # Per-ticker book state for fill simulation
-        self._books: dict[str, dict] = defaultdict(dict)
+        self._books: dict[str, OrderBook] = {}
 
-        # Active positions: ticker -> {side, entry_price, contracts}
-        self._positions: dict[str, dict] = {}
+        self._positions: dict[str, SimPosition] = {}
+        self._resting: dict[str, RestingOrder] = {}   # order_id -> order
+        self._order_seq = 0
 
         self._strategy = None
         self._circuit_breaker = None
@@ -367,66 +412,46 @@ class ReplayEngine:
             ticker = data.get("market_ticker", "")
             book   = self._books.get(ticker)
             if book:
-                book["last_trade_price"] = data.get("yes_price")
-                return self._book_to_tick(ticker, book)
+                return self._book_to_tick(book)
         return None
 
-    def _apply_snapshot(self, data: dict) -> dict | None:
+    def _book_for(self, data: dict) -> OrderBook | None:
         ticker = data.get("market_ticker", "")
         if not ticker:
             return None
+        return self._books.setdefault(ticker, OrderBook(ticker=ticker))
 
-        book = self._books[ticker]
-        book["yes_bids"] = {int(l["price"]): int(l["quantity"])
-                            for l in data.get("yes", {}).get("bids", [])}
-        book["yes_asks"] = {int(l["price"]): int(l["quantity"])
-                            for l in data.get("yes", {}).get("asks", [])}
-        book["ticker"]   = ticker
-        return self._book_to_tick(ticker, book)
+    def _apply_snapshot(self, data: dict) -> dict | None:
+        book = self._book_for(data)
+        if book is None:
+            return None
+        book.load_ws_snapshot(data)
+        return self._book_to_tick(book)
 
     def _apply_delta(self, data: dict) -> dict | None:
-        ticker = data.get("market_ticker", "")
-        if not ticker:
+        book = self._book_for(data)
+        if book is None:
             return None
+        book.apply_ws_delta(data)
+        return self._book_to_tick(book)
 
-        book = self._books[ticker]
-        for delta in data.get("deltas", []):
-            side  = delta["side"]
-            price = int(delta["price"])
-            qty   = int(delta["delta"])
-            target = book.setdefault(
-                "yes_bids" if side == "yes_bid" else "yes_asks", {}
-            )
-            new_qty = target.get(price, 0) + qty
-            if new_qty <= 0:
-                target.pop(price, None)
-            else:
-                target[price] = new_qty
-        return self._book_to_tick(ticker, book)
-
-    def _book_to_tick(self, ticker: str, book: dict) -> dict | None:
-        bids = book.get("yes_bids", {})
-        asks = book.get("yes_asks", {})
-        if not bids and not asks:
+    @staticmethod
+    def _book_to_tick(book: OrderBook) -> dict | None:
+        if book.best_bid is None and book.best_ask is None:
             return None
-
-        best_bid = max(bids) if bids else None
-        best_ask = min(asks) if asks else None
-        spread   = (best_ask - best_bid) if best_bid and best_ask else None
-        mid      = (best_bid + best_ask) / 2.0 if best_bid and best_ask else None
-
         return {
-            "ticker":        ticker,
-            "best_bid":      best_bid,
-            "best_ask":      best_ask,
-            "spread":        spread,
-            "mid_price":     mid,
+            **book.snapshot(),
             "event_type":    "delta",
             "updated_at_us": int(time.time() * 1_000_000),
         }
 
     async def _evaluate_tick(self, tick: dict, ts_us: int) -> dict | None:
-        """Run tick through strategy and circuit breaker. Simulate fill."""
+        """
+        Fill any resting orders the new book reaches, then run the tick through
+        the strategy and circuit breaker and simulate the resulting order.
+        """
+        self._fill_resting_orders(tick["ticker"], ts_us)
+
         sig = self._strategy.evaluate(tick)
         if sig is None:
             return None
@@ -435,84 +460,235 @@ class ReplayEngine:
 
         if not self._circuit_breaker.approve(sig):
             self.signals_blocked += 1
+            self._rollback(sig)
             return None
 
-        # Simulate fill
-        ticker    = sig.ticker
-        book      = self._books.get(ticker, {})
-        best_ask  = min(book.get("yes_asks", {1000: 1}).keys(), default=None)
-        best_bid  = max(book.get("yes_bids", {0: 1}).keys(), default=0)
+        return self._submit(sig, ts_us)
 
-        filled = False
-        fill_price = sig.limit_price or 0
+    # ── Simulated orders ──────────────────────────────────────────────────────
 
-        if sig.side.value == "yes" and best_ask and sig.limit_price >= best_ask:
-            filled     = True
-            fill_price = best_ask
-        elif sig.side.value == "no":
-            no_ask = 100 - best_bid
-            if sig.limit_price >= no_ask:
-                filled     = True
-                fill_price = no_ask
+    @staticmethod
+    def _action(sig: Signal) -> str:
+        return (sig.meta or {}).get("action", "buy")
 
-        fill_record = {
+    @staticmethod
+    def _phase(sig: Signal) -> str:
+        return (sig.meta or {}).get("phase", "entry")
+
+    @staticmethod
+    def _is_ioc(sig: Signal) -> bool:
+        meta = sig.meta or {}
+        return meta.get("order_type") == "market" or meta.get("time_in_force") in ("ioc", "fok")
+
+    def _touch(self, ticker: str, side: str, action: str) -> int | None:
+        """Price an order would trade at right now, in its own side's cents."""
+        book = self._books.get(ticker)
+        if book is None:
+            return None
+        if side == "yes":
+            return book.best_ask if action == "buy" else book.best_bid
+        opposite = book.best_bid if action == "buy" else book.best_ask
+        return None if opposite is None else 100 - opposite
+
+    def _crosses(self, sig: Signal) -> bool:
+        action = self._action(sig)
+        touch  = self._touch(sig.ticker, sig.side.value, action)
+        if touch is None:
+            return False
+        return sig.limit_price >= touch if action == "buy" else sig.limit_price <= touch
+
+    def _order_contracts(self, sig: Signal) -> int:
+        """Size the order as ExecutionManager does; sells never exceed what is held."""
+        contracts = max(sig.size_cents // max(sig.limit_price or 1, 1), 1)
+        if self._action(sig) == "sell":
+            pos  = self._positions.get(sig.ticker)
+            held = pos.contracts if pos and pos.side == sig.side.value else 0
+            contracts = min(contracts, held)
+        return contracts
+
+    def _submit(self, sig: Signal, ts_us: int) -> dict:
+        """Simulate one order: fill it now, rest it, or drop it."""
+        self._resting.pop((sig.meta or {}).get("cancel_order_id"), None)
+
+        self._order_seq += 1
+        order_id  = f"sim_{self._order_seq}"
+        contracts = self._order_contracts(sig)
+        record = {
             "ts_us":       ts_us,
-            "ts_readable": datetime.fromtimestamp(ts_us / 1_000_000, tz=timezone.utc).isoformat(),
-            "ticker":      ticker,
+            "ts_readable": _iso(ts_us),
+            "ticker":      sig.ticker,
             "side":        sig.side.value,
+            "action":      self._action(sig),
             "limit_price": sig.limit_price,
-            "fill_price":  fill_price,
-            "filled":      filled,
+            "fill_price":  None,
+            "filled":      False,
+            "contracts":   contracts,
             "size_cents":  sig.size_cents,
             "edge":        sig.edge,
             "edge_to_vig": sig.edge_to_vig,
             "strategy":    sig.strategy,
-            "phase":       (sig.meta or {}).get("phase", "entry"),
+            "phase":       self._phase(sig),
         }
 
-        if filled:
-            self.simulated_fills += 1
-            # Record position for P&L tracking
-            contracts   = max(sig.size_cents // max(fill_price, 1), 1)
-            phase       = (sig.meta or {}).get("phase", "entry")
-            if phase == "entry" and ticker not in self._positions:
-                self._positions[ticker] = {
-                    "side":         sig.side.value,
-                    "entry_price":  fill_price,
-                    "contracts":    contracts,
-                    "strategy":     sig.strategy,
-                }
-            elif phase in ("hedge", "stop_loss") and ticker in self._positions:
-                # Close position — compute P&L
-                pos    = self._positions.pop(ticker)
-                if pos["side"] == "yes":
-                    pnl = (fill_price - pos["entry_price"]) * pos["contracts"]
-                else:
-                    pnl = (pos["entry_price"] - fill_price) * pos["contracts"]
-                pnl -= (
-                    trading_fee_cents(pos["entry_price"], pos["contracts"])
-                    + trading_fee_cents(fill_price, contracts)
+        crosses = contracts > 0 and self._crosses(sig)
+        if not crosses and self._is_ioc(sig) and self._phase(sig) == "entry":
+            self._rollback(sig)   # as live does, so the strategy can try again
+            return record
+
+        self._register(sig, order_id)
+        order = RestingOrder(signal=sig, contracts=contracts, record=record)
+        if crosses:
+            price = self._touch(sig.ticker, sig.side.value, self._action(sig))
+            self._fill(order_id, order, price, ts_us, is_taker=True)
+        elif contracts > 0 and not self._is_ioc(sig):
+            self._resting[order_id] = order
+        return record
+
+    def _fill_resting_orders(self, ticker: str, ts_us: int) -> None:
+        for order_id, order in list(self._resting.items()):
+            sig = order.signal
+            if sig.ticker != ticker or not self._crosses(sig):
+                continue
+            del self._resting[order_id]
+            order.contracts = min(order.contracts, self._order_contracts(sig))
+            if order.contracts > 0:
+                self._fill(order_id, order, sig.limit_price, ts_us, is_taker=False)
+
+    def _fill(
+        self, order_id: str, order: RestingOrder, price: int, ts_us: int, *, is_taker: bool,
+    ) -> None:
+        """Book a fill and pass it to the circuit breaker and strategy."""
+        sig, contracts = order.signal, order.contracts
+        side, action   = sig.side.value, self._action(sig)
+
+        book_fill = self._book_buy if action == "buy" else self._book_sell
+        pnl = book_fill(sig.ticker, side, price, contracts, is_taker=is_taker)
+
+        self.simulated_fills += 1
+        order.record.update(
+            filled=True, fill_price=price, contracts=contracts, filled_at=_iso(ts_us),
+        )
+        if pnl is not None:
+            self.total_pnl_cents += pnl
+            order.record["simulated_pnl_cents"] = pnl
+            order.record["simulated_pnl_usd"]   = round(pnl / 100, 2)
+
+        self._sync_circuit_breaker()
+        self._strategy.on_fill({
+            "ticker":     sig.ticker,
+            "side":       side,
+            "action":     action,
+            "price":      price,
+            "contracts":  contracts,
+            "size_cents": contracts * price,
+            "order_id":   order_id,
+        })
+
+    def _register(self, sig: Signal, order_id: str) -> None:
+        """Tell the strategy its order id, as main.py does after a submit."""
+        strat, phase = self._strategy, self._phase(sig)
+        if phase == "exit" and hasattr(strat, "register_tp_order"):
+            strat.register_tp_order(sig.ticker, order_id, sig.limit_price)
+        elif phase == "hedge" and hasattr(strat, "register_hedge_order"):
+            strat.register_hedge_order(sig.ticker, order_id, sig.limit_price)
+        elif phase == "stop_loss" and self._strat_name == "green_up":
+            strat.register_stop_order(
+                sig.ticker, order_id, sig.limit_price, ioc=self._is_ioc(sig),
+            )
+        elif phase == "stop_loss" and hasattr(strat, "register_stop_order"):
+            strat.register_stop_order(sig.ticker, order_id)
+
+    def _rollback(self, sig: Signal) -> None:
+        """Let the strategy retry an order that never reached the book."""
+        strat, phase = self._strategy, self._phase(sig)
+        if phase == "entry" and hasattr(strat, "get_position"):
+            pos = strat.get_position(sig.ticker)
+            if pos and pos.state.value == "watching":
+                pos.state = type(pos.state).SCANNING
+        elif phase == "hedge" and hasattr(strat, "rollback_hedge"):
+            strat.rollback_hedge(sig.ticker)
+        elif phase == "stop_loss" and hasattr(strat, "rollback_stop"):
+            strat.rollback_stop(sig.ticker)
+        elif phase in ("exit", "stop_loss") and hasattr(strat, "rollback_exit"):
+            strat.rollback_exit(sig.ticker, phase)
+
+    # ── Simulated positions and P&L ───────────────────────────────────────────
+
+    def _book_buy(
+        self, ticker: str, side: str, price: int, contracts: int, *, is_taker: bool = True,
+    ) -> int | None:
+        """
+        Buy contracts. Against a held opposite side, each YES+NO pair is worth
+        exactly 100c, so the pair's profit is realised now and returned.
+        """
+        cost = price * contracts + trading_fee_cents(price, contracts, is_taker=is_taker)
+        buy  = SimPosition(side, contracts, cost)
+        pos  = self._positions.get(ticker)
+
+        if pos is None:
+            self._positions[ticker] = buy
+            return None
+        if pos.side == side:
+            pos.contracts  += contracts
+            pos.cost_cents += cost
+            return None
+
+        pairs = min(pos.contracts, contracts)
+        pnl   = 100 * pairs - pos.release(pairs) - buy.release(pairs)
+        if pos.contracts == 0:
+            del self._positions[ticker]
+            if buy.contracts > 0:
+                self._positions[ticker] = buy
+        return pnl
+
+    def _book_sell(
+        self, ticker: str, side: str, price: int, contracts: int, *, is_taker: bool = True,
+    ) -> int:
+        """Sell held contracts and return the realised P&L after fees."""
+        pos = self._positions[ticker]
+        fee = trading_fee_cents(price, contracts, is_taker=is_taker)
+        pnl = price * contracts - fee - pos.release(contracts)
+        if pos.contracts == 0:
+            del self._positions[ticker]
+        return pnl
+
+    def _sync_circuit_breaker(self) -> None:
+        """
+        Give the breaker the current holdings so closed positions free their slot.
+
+        Equity is passed as a constant: a recording has no account balance, so
+        drawdown and loss limits are not simulated.
+        """
+        self._circuit_breaker.set_owned_tickers(set(self._positions))
+        self._circuit_breaker.sync_from_portfolio(SimpleNamespace(
+            portfolio_value_cents=0,
+            positions=[
+                SimpleNamespace(
+                    ticker=ticker,
+                    side=pos.side,
+                    cost_basis=pos.cost_cents,
+                    avg_entry_price=pos.cost_cents // pos.contracts,
+                    mark_price=None,
+                    unrealised_pnl=0,
                 )
-                self.total_pnl_cents += pnl
-                fill_record["simulated_pnl_cents"] = pnl
-                fill_record["simulated_pnl_usd"]   = round(pnl / 100, 2)
+                for ticker, pos in self._positions.items()
+            ],
+        ))
 
-            self._circuit_breaker.record_fill({
+    def _open_positions(self) -> list[dict[str, Any]]:
+        """Contracts still held, marked at the last bid (0 when there is none)."""
+        out = []
+        for ticker, pos in self._positions.items():
+            mark = self._touch(ticker, pos.side, "sell") or 0
+            out.append({
                 "ticker":     ticker,
-                "side":       sig.side.value,
-                "price":      fill_price,
-                "size_cents": sig.size_cents,
-                "sector":     (sig.meta or {}).get("category", "unknown"),
+                "side":       pos.side,
+                "contracts":  pos.contracts,
+                "cost_cents": pos.cost_cents,
+                "mark_price": mark,
+                "pnl_cents":  mark * pos.contracts - pos.cost_cents,
             })
-            self._strategy.on_fill({
-                "ticker":     ticker,
-                "side":       sig.side.value,
-                "price":      fill_price,
-                "size_cents": sig.size_cents,
-                "order_id":   f"sim_{ts_us}",
-            })
-
-        return fill_record
+        return out
 
     def _build_summary(
         self,
@@ -528,6 +704,9 @@ class ReplayEngine:
         for s in signal_log:
             by_phase[s.get("phase", "entry")] += 1
 
+        open_positions = self._open_positions()
+        open_pnl       = sum(p["pnl_cents"] for p in open_positions)
+
         summary = {
             "input_file":        self._path,
             "strategy":          self._strat_name,
@@ -541,6 +720,9 @@ class ReplayEngine:
             "signals_by_phase":  dict(by_phase),
             "total_pnl_cents":   self.total_pnl_cents,
             "total_pnl_usd":     round(self.total_pnl_cents / 100, 2),
+            "open_positions":    open_positions,
+            "open_pnl_cents":    open_pnl,
+            "open_pnl_usd":      round(open_pnl / 100, 2),
             "signal_log":        signal_log,
         }
 
@@ -552,7 +734,10 @@ class ReplayEngine:
         print(f"  Signals generated:   {self.signals_generated}")
         print(f"  Signals blocked:     {self.signals_blocked}")
         print(f"  Simulated fills:     {self.simulated_fills}  ({fill_rate:.1f}% fill rate)")
-        print(f"  Simulated net P&L:   ${self.total_pnl_cents/100:+.2f}")
+        print(f"  Realised net P&L:    ${self.total_pnl_cents/100:+.2f}")
+        if open_positions:
+            print(f"  Still open:          ${open_pnl/100:+.2f}  "
+                  f"({len(open_positions)} position(s) at the last bid)")
         if by_phase:
             print(f"  Signals by phase:    {dict(by_phase)}")
         if fills:
@@ -561,10 +746,10 @@ class ReplayEngine:
                 phase  = s.get("phase","entry")
                 pnl    = s.get("simulated_pnl_usd")
                 pnl_s  = f"  pnl=${pnl:+.2f}" if pnl is not None else ""
-                print(f"  ✓ {s['ts_readable'][:19]}  {s['ticker']:<30}  "
+                print(f"  ✓ {s['filled_at'][:19]}  {s['ticker']:<30}  "
                       f"{s['side'].upper():<4}  {s['fill_price']}c  {phase}{pnl_s}")
         if no_fills:
-            print(f"\n  MISSED FILLS (last 5 — price too passive)")
+            print(f"\n  UNFILLED ORDERS (last 5 — book never reached the limit)")
             for s in no_fills[-5:]:
                 print(f"  ✗ {s['ts_readable'][:19]}  {s['ticker']:<30}  "
                       f"{s['side'].upper():<4}  limit={s['limit_price']}c")
