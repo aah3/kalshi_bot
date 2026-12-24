@@ -56,6 +56,7 @@ _CONFIG_CONSUMER_MODULES = (
     "strategy.mean_reversion_strategy",
     "risk.circuit_breaker",
     "orchestration.instance_adapter",
+    "tools.parlay_shadow",
 )
 
 

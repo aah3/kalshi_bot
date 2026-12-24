@@ -20,6 +20,7 @@ __pycache__/
 kalshi_bot.jsonl
 kalshi_bot_*.jsonl
 data/*.jsonl
+data/parlay_shadow/
 testing.txt
 testing.md
 reports/
