@@ -58,6 +58,9 @@ class ExecutionManager:
         self._token_task: asyncio.Task | None = None
         self.jurisdiction_blocked = False
         self.missing_orders: set[str] = set()     # cancels answered 404
+        self._filled: dict[str, float] = {}       # order_id -> contracts filled so far
+        # order_id -> contracts still unfilled when the cancel took effect
+        self.cancel_reduced_by: dict[str, float] = {}
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -156,6 +159,7 @@ class ExecutionManager:
             yes_price=yes_price,
             no_price=no_price,
             post_only=should_post_only(order_type, time_in_force, meta),
+            reduce_only=bool(meta.get("reduce_only")),
         )
         body_str  = json.dumps(body, separators=(",", ":"))
         path      = CREATE_ORDER_V2_PATH
@@ -218,7 +222,9 @@ class ExecutionManager:
                     order = parse_create_order_v2_response(raw)
                     order["ticker"] = signal.ticker
                     if should_track_as_open_order(order):
-                        self._open_orders[order.get("order_id", client_order_id)] = order
+                        order_id = order.get("order_id", client_order_id)
+                        self._open_orders[order_id] = order
+                        self._drop_if_filled(order_id)
                     return order
 
                 except (aiohttp.ClientError, RuntimeError) as exc:
@@ -261,6 +267,7 @@ class ExecutionManager:
                 success = resp.status in (200, 204)
                 if success:
                     self._open_orders.pop(order_id, None)
+                    await self._note_reduced_by(order_id, resp)
                     logger.info("Order cancelled", order_id=order_id)
                 else:
                     if resp.status == 404:
@@ -296,13 +303,15 @@ class ExecutionManager:
     def record_fill(self, fill_event: dict[str, Any]) -> None:
         """
         Call when a fill is received from the WebSocket ``fill`` channel.
-        Removes the order from open_orders tracking.
+        Removes the order from open_orders tracking once it is filled in full;
+        until then the rest is still on the book and must stay cancellable.
         """
         order_id   = fill_event.get("order_id", "")
         contracts  = fill_event.get("contracts", fill_event.get("count", 0))
         price      = fill_event.get("price", fill_event.get("yes_price", 0))
 
-        self._open_orders.pop(order_id, None)
+        self._filled[order_id] = self._filled.get(order_id, 0.0) + float(contracts or 0)
+        self._drop_if_filled(order_id)
 
         logger.fill_received(
             order_id=order_id,
@@ -311,6 +320,25 @@ class ExecutionManager:
             ticker=fill_event.get("ticker", ""),
             side=fill_event.get("side", ""),
         )
+
+    def _drop_if_filled(self, order_id: str) -> None:
+        """Stop tracking an order that has nothing left on the book."""
+        order = self._open_orders.get(order_id)
+        if order is None:
+            return
+        try:
+            size = float(order.get("fill_count") or 0) + float(order["remaining_count"])
+        except (KeyError, TypeError, ValueError):
+            size = 0.0  # size unknown: the first fill ends tracking
+        filled = self._filled.get(order_id, 0.0)
+        if filled > 0 and filled >= size:
+            self._open_orders.pop(order_id, None)
+
+    async def _note_reduced_by(self, order_id: str, resp: Any) -> None:
+        try:
+            self.cancel_reduced_by[order_id] = float((await resp.json())["reduced_by"])
+        except (aiohttp.ClientError, KeyError, TypeError, ValueError):
+            pass  # the cancel worked; only the size is unknown
 
     @property
     def open_orders(self) -> dict[str, dict]:

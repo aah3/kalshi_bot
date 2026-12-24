@@ -23,6 +23,7 @@ REQUEST BODY (subset actually used by this bot)
   time_in_force                "good_till_canceled" | "immediate_or_cancel" | "fill_or_kill"
   self_trade_prevention_type   "taker_at_cross" | "maker"
   post_only                    bool     optional; resting GTC only
+  reduce_only                  bool     optional; IOC only
 
 Callers still speak yes/no + buy/sell; ``build_create_order_v2_body`` maps
 that onto the V2 wire shape.
@@ -178,6 +179,7 @@ def build_create_order_v2_body(
     yes_price:       int | None = None,
     no_price:        int | None = None,
     post_only:       bool       = False,
+    reduce_only:     bool       = False,
 ) -> dict[str, Any]:
     """
     Build the JSON body for ``POST /portfolio/events/orders``.
@@ -210,6 +212,10 @@ def build_create_order_v2_body(
 
     if post_only and tif == "good_till_canceled":
         body["post_only"] = True
+    # Kalshi caps the order at the position held, and rejects the flag on
+    # anything but IOC.
+    if reduce_only and tif == "immediate_or_cancel":
+        body["reduce_only"] = True
 
     return body
 

@@ -67,6 +67,7 @@ from monitoring.session_table import SessionMonitor
 from ingestion.rest_book_fallback import make_market_client_from_session, run_rest_book_fallback_loop
 from trading.auth_check import calibrate_clock_offset, verify_portfolio_credentials
 from trading.fill_reconciler import run_fill_reconciliation_loop
+from trading.kalshi_order_v2 import should_track_as_open_order
 from trading.portfolio_monitor import PortfolioMonitor
 
 
@@ -112,6 +113,7 @@ _session_tickers: list[str] = []  # mutable watchlist for session exit / monitor
 _active_trades: dict[str, str] = {}
 _pending_orders: dict[str, dict[str, Any]] = {}  # order_id -> submit context for blotter
 _inflight_submits: dict[str, dict[str, Any]] = {}  # ticker -> submit ctx (pre-order_id race)
+_order_fills: dict[str, int] = {}  # order_id -> contracts filled so far
 # Fill ids already applied, so the WebSocket and REST-reconciliation paths never
 # double-count the same fill.
 _processed_fill_ids: set[str] = set()
@@ -214,6 +216,39 @@ def _is_unfilled_ioc_stop(
     )
 
 
+def _is_unfilled_ioc_hedge(
+    order: dict[str, Any],
+    phase: str,
+    meta: dict[str, Any] | None,
+) -> bool:
+    """
+    True when an IOC hedge bought nothing. Left in HEDGING, the position would
+    get neither another hedge nor a stop.
+    """
+    return (
+        phase == "hedge"
+        and _is_immediate_or_cancel(meta)
+        and order.get("fill_count") is not None
+        and _order_count_field(order, "fill_count") == 0
+        and _order_count_field(order, "remaining_count") == 0
+    )
+
+
+def _expected_fills(order: dict[str, Any]) -> float | None:
+    """Contracts filled by an order that is already off the book, else None."""
+    if should_track_as_open_order(order) or order.get("fill_count") is None:
+        return None
+    return _order_count_field(order, "fill_count")
+
+
+def _is_order_done(order_id: str) -> bool:
+    """True when no more fills can arrive for this order."""
+    if _execution is not None and order_id in _execution.open_orders:
+        return False
+    expected = (_pending_orders.get(order_id) or {}).get("expected_fills")
+    return expected is None or _order_fills.get(order_id, 0) >= expected
+
+
 def _release_unfilled_ioc_entry(order_id: str, ticker: str) -> None:
     """Drop pending/open tracking and roll WATCHING back so the slot is free."""
     _pending_orders.pop(order_id, None)
@@ -240,7 +275,12 @@ def _track_submitted_order(
 ) -> None:
     """Record a successful submit; release the slot on IOC 0-fill entries."""
     order_id = order.get("order_id", "")
-    _pending_orders[order_id] = _inflight_submits.pop(ticker, submit_ctx)
+    ctx = _inflight_submits.pop(ticker, submit_ctx)
+    ctx["expected_fills"] = _expected_fills(order)
+    _pending_orders[order_id] = ctx
+    # Every fill can beat the order response; nothing else would clear this.
+    if order_id in _order_fills and _is_order_done(order_id):
+        _pending_orders.pop(order_id, None)
 
     if _is_unfilled_ioc_entry(order, phase, meta):
         _release_unfilled_ioc_entry(order_id, ticker)
@@ -255,6 +295,12 @@ def _track_submitted_order(
             order_id=order_id,
             limit_price=signal_obj.limit_price,
         )
+        return
+
+    if _is_unfilled_ioc_hedge(order, phase, meta):
+        _pending_orders.pop(order_id, None)
+        _rollback_pending_hedge(ticker)
+        logger.warning("Hedge found no seller — will resend", ticker=ticker, order_id=order_id)
         return
 
     if phase == "stop_loss":
@@ -321,6 +367,20 @@ def _is_round_trip_strategy() -> bool:
     from strategy.mean_reversion_strategy import MeanReversionStrategy
 
     return isinstance(_strategy, (HighProbStrategy, MeanReversionStrategy))
+
+
+def _cap_at_unsold(signal_obj: Any, cancelled_id: str) -> bool:
+    """
+    Shrink a replacement stop to what the cancelled one had left to sell, in
+    case it partly filled just before. False when nothing is left.
+    """
+    left = getattr(_execution, "cancel_reduced_by", {}).pop(cancelled_id, None)
+    if left is None:
+        return True
+    signal_obj.size_cents = min(
+        signal_obj.size_cents, int(left) * signal_obj.limit_price
+    )
+    return signal_obj.size_cents > 0
 
 
 def _exit_cancel_should_retry(order_id: str) -> bool:
@@ -621,6 +681,11 @@ async def on_tick(tick: dict[str, Any]) -> None:
         cancelled = await _execution.cancel_order(cancel_order_id, ticker=ticker)
         if cancelled:
             _exit_cancel_failures.pop(cancel_order_id, None)
+            if meta.get("replaces_stop") and not _cap_at_unsold(
+                signal_obj, cancel_order_id
+            ):
+                _rollback_pending_stop(ticker)
+                return
         elif (
             phase == "stop_loss"
             and _is_round_trip_strategy()
@@ -666,6 +731,9 @@ async def on_tick(tick: dict[str, Any]) -> None:
         strategy=signal_obj.strategy,
         side=signal_obj.side.value,
     )
+    if phase not in ("entry", "leg_1"):
+        # A late fill must book to this trade, even after a new one starts.
+        submit_ctx["trade_id"] = _active_trades.get(ticker)
     _inflight_submits[ticker] = submit_ctx
 
     order = await _execution.submit_order(signal_obj)
@@ -979,8 +1047,8 @@ def _fill_is_yes_stop_or_exit(
     order_id: str,
 ) -> bool:
     """True when this fill is a protective YES flatten (stop or take-profit)."""
-    if pending and pending.get("trade_type") in ("exit", "stop_loss"):
-        return True
+    if pending:
+        return pending.get("trade_type") in ("exit", "stop_loss")
     if not _strategy:
         return False
 
@@ -1041,9 +1109,10 @@ def _close_entry_leg_on_exit(
     close_type: str,
     order_id:   str,
     is_taker:   bool = True,
+    contracts:  int = 0,
 ) -> bool:
     """
-    Realise P&L on an early exit/stop by closing the open entry leg.
+    Realise P&L on an early exit/stop by closing ``contracts`` of the open entry.
 
     Green-up stops and high-prob take-profits *flatten* the YES position rather
     than opening a new one. Booking the closing fill as a fresh leg (the old
@@ -1079,24 +1148,67 @@ def _close_entry_leg_on_exit(
         )
         return False
 
-    entry_leg = open_entries[0]
-    pnl = _blotter.close_leg(
-        entry_leg.leg_id,
-        exit_price=exit_price,
-        close_type=close_type,
-        is_taker=is_taker,
-    )
-    logger.info(
-        "Blotter: entry leg closed on exit fill",
-        leg_id=entry_leg.leg_id,
-        trade_id=trade_id,
-        ticker=ticker,
-        exit_price=exit_price,
-        realised_pnl_cents=pnl,
-        realised_pnl_usd=round(pnl / 100, 2),
-        close_type=close_type,
-    )
+    left = contracts
+    for entry_leg in open_entries:
+        if left <= 0:
+            break
+        closing = min(left, entry_leg.contracts)
+        left -= closing
+        pnl = _blotter.close_leg(
+            entry_leg.leg_id,
+            exit_price=exit_price,
+            close_type=close_type,
+            is_taker=is_taker,
+            contracts=closing,
+        )
+        logger.info(
+            "Blotter: entry leg closed on exit fill",
+            leg_id=entry_leg.leg_id,
+            trade_id=trade_id,
+            ticker=ticker,
+            contracts=closing,
+            exit_price=exit_price,
+            realised_pnl_cents=pnl,
+            realised_pnl_usd=round(pnl / 100, 2),
+            close_type=close_type,
+        )
+    if left > 0:
+        logger.error(
+            "Blotter: sold more contracts than the blotter held",
+            trade_id=trade_id,
+            ticker=ticker,
+            order_id=order_id,
+            excess_contracts=left,
+        )
     return True
+
+
+def _close_trade_if_flat(ticker: str, notes: str) -> None:
+    """Close the parent trade once no contracts are left; otherwise keep it."""
+    trade_id = _active_trades.get(ticker)
+    if not trade_id:
+        return
+    if any(
+        leg.contracts > 0
+        for leg in _blotter.query_legs(parent_trade_id=trade_id, status="open")
+    ):
+        return
+    _active_trades.pop(ticker, None)
+    _blotter.close_trade(trade_id, notes=notes)
+
+
+def _cancel_leftover_orders(ticker: str) -> None:
+    """After a full exit, cancel anything still resting on that market."""
+    pos = _strategy.get_position(ticker) if _strategy and _execution else None
+    if pos is None or pos.state.value not in ("stopped", "closed"):
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    for order_id, order in _execution.open_orders.items():
+        if order.get("ticker") == ticker:
+            loop.create_task(_execution.cancel_order(order_id, ticker=ticker))
 
 
 def on_fill_received(fill: dict[str, Any]) -> None:
@@ -1116,6 +1228,10 @@ def on_fill_received(fill: dict[str, Any]) -> None:
 
     order_id = fill.get("order_id", "")
     ticker   = fill.get("ticker", "")
+    if order_id:
+        _order_fills[order_id] = (
+            _order_fills.get(order_id, 0) + int(fill.get("contracts") or 0)
+        )
     pending  = _resolve_pending_context(fill, order_id)
     if _fill_is_yes_stop_or_exit(fill, pending, order_id):
         fill = as_yes_sell_flatten_fill(fill)
@@ -1141,7 +1257,7 @@ def on_fill_received(fill: dict[str, Any]) -> None:
             )
             _active_trades[ticker] = trade_id
         else:
-            trade_id = _active_trades.get(ticker)
+            trade_id = pending.get("trade_id") or _active_trades.get(ticker)
 
         if trade_id:
             if trade_type in ("exit", "stop_loss"):
@@ -1151,7 +1267,7 @@ def on_fill_received(fill: dict[str, Any]) -> None:
                 if contracts > 0:
                     exit_entry_closed = _close_entry_leg_on_exit(
                         trade_id, ticker, price, trade_type, order_id,
-                        is_taker=is_taker,
+                        is_taker=is_taker, contracts=contracts,
                     )
             else:
                 leg_id = _blotter.record_fill(
@@ -1248,31 +1364,23 @@ def on_fill_received(fill: dict[str, Any]) -> None:
         if isinstance(_strategy, HighProbStrategy):
             pos = _strategy.get_position(ticker)
             if pos and pos.state == HPState.CLOSED:
-                trade_id = _active_trades.pop(ticker, None)
-                if trade_id:
-                    _blotter.close_trade(trade_id, notes=pos.state.value)
-            elif exit_entry_closed and ticker in _active_trades:
-                trade_id = _active_trades.pop(ticker, None)
-                if trade_id:
-                    _blotter.close_trade(trade_id, notes="exit")
+                _close_trade_if_flat(ticker, pos.state.value)
+            elif exit_entry_closed:
+                _close_trade_if_flat(ticker, "exit")
 
         if isinstance(_strategy, MeanReversionStrategy):
             pos = _strategy.get_position(ticker)
             if pos and pos.state == MRState.CLOSED:
-                trade_id = _active_trades.pop(ticker, None)
-                if trade_id:
-                    _blotter.close_trade(trade_id, notes=pos.state.value)
-            elif exit_entry_closed and ticker in _active_trades:
-                trade_id = _active_trades.pop(ticker, None)
-                if trade_id:
-                    _blotter.close_trade(trade_id, notes="exit")
+                _close_trade_if_flat(ticker, pos.state.value)
+            elif exit_entry_closed:
+                _close_trade_if_flat(ticker, "exit")
 
     if _execution:
         _execution.record_fill(fill)
-        if order_id not in _execution.open_orders:
+        if _is_order_done(order_id):
             _pending_orders.pop(order_id, None)
         if ticker:
-            _inflight_submits.pop(ticker, None)
+            _cancel_leftover_orders(ticker)
 
     if _circuit_breaker:
         _circuit_breaker.record_fill(fill)

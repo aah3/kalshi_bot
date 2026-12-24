@@ -523,9 +523,12 @@ class Blotter:
         resolution:  str | None = None,  # "yes" | "no" | "void"
         notes:       str = "",
         is_taker:    bool = True,
+        contracts:   int | None = None,
     ) -> int:
         """
-        Mark a leg as closed. Computes and stores realised P&L.
+        Mark a leg as closed, or only ``contracts`` of it: the rest then stays
+        open on this leg and the sold part becomes a closed leg of its own.
+        Computes and stores realised P&L.
 
         P&L formula (per leg):
             entry legs:  pnl = (exit_price - entry_price) × contracts − fees
@@ -540,6 +543,8 @@ class Blotter:
         """
         now = _now_iso()
         with self._conn() as conn:
+            if contracts is not None:
+                leg_id = self._split_leg(conn, leg_id, contracts)
             leg = conn.execute(
                 "SELECT contracts, entry_price, fees_cents, entry_time, side FROM trades WHERE leg_id = ?",
                 (leg_id,),
@@ -622,6 +627,47 @@ class Blotter:
             resolution=resolution,
         )
         return pnl
+
+    def _split_leg(self, conn, leg_id: str, contracts: int) -> str:
+        """
+        Move ``contracts`` of an open leg to a new leg, with their share of the
+        entry fee, and return its id. Returns ``leg_id`` if that is all of it.
+        """
+        row = conn.execute(
+            "SELECT contracts, fees_cents FROM trades WHERE leg_id = ?", (leg_id,)
+        ).fetchone()
+        if not row or not 0 < contracts < row[0]:
+            return leg_id
+        held, fees = row
+        moved_fees = round(fees * contracts / held)
+        new_id = self._next_id(conn, "leg", "L")
+        conn.execute(
+            """
+            INSERT INTO trades
+                (leg_id, parent_trade_id, order_id, client_order_id, ticker,
+                 market_title, event_ticker, category, side, trade_type,
+                 contracts, entry_price, fees_cents, status, strategy,
+                 strategy_meta, entry_time, notes)
+            SELECT ?, parent_trade_id, order_id, client_order_id, ticker,
+                   market_title, event_ticker, category, side, trade_type,
+                   ?, entry_price, ?, status, strategy,
+                   strategy_meta, entry_time, notes
+            FROM trades WHERE leg_id = ?
+            """,
+            (new_id, contracts, moved_fees, leg_id),
+        )
+        conn.execute(
+            "UPDATE trades SET contracts = ?, fees_cents = ? WHERE leg_id = ?",
+            (held - contracts, fees - moved_fees, leg_id),
+        )
+        conn.execute(
+            """
+            UPDATE parent_trades SET num_legs = num_legs + 1
+            WHERE trade_id = (SELECT parent_trade_id FROM trades WHERE leg_id = ?)
+            """,
+            (leg_id,),
+        )
+        return new_id
 
     # ── Write: mark hedged (awaiting settlement) ────────────────────────────
 
