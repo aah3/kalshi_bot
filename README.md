@@ -1006,7 +1006,7 @@ kalshi_bot/
 | `KELLY_DIVISOR` | 4 | Quarter-Kelly sizing |
 | `MAX_POSITION_CENTS` | demo: 10,000 / prod: 100 | Per-market cap (`KALSHI_DEMO_*` / `KALSHI_PROD_*`) |
 | `MIN_EDGE_TO_VIG` | 0.02 | Minimum edge vs half-spread |
-| `FEE_PER_CONTRACT_CENTS` | 7.0 | Per-contract fee (set from your tier) |
+| `FEE_TAKER_RATE` / `FEE_MAKER_RATE` | 0.07 / 0.0175 | Kalshi fee coefficients: `rate × contracts × P × (1 − P)`, rounded up to a cent |
 | `HP_MIN_YES_ASK` / `HP_MAX_YES_ASK` | 85 / 97 | High-prob entry window |
 | `HP_MIN_ROI_PCT` | 2.0 | Min ROI % (fee-adjusted when enabled) |
 | `HP_USE_FEE_ADJUSTED_ROI` | true | Gate entries on net ROI after fees |
@@ -1089,11 +1089,11 @@ KALSHI_DISCOVER_CATEGORY=Politics
 
 ## Fee-adjusted ROI
 
-For a YES buy at ask `A` cents with entry fee `F`:
+For a YES buy at ask `A` cents with entry fee `F` (`metrics/fees.py`, from [Kalshi's fee schedule](https://kalshi.com/docs/kalshi-fee-schedule.pdf)):
 
 - **Gross ROI** if YES wins: `(100 - A) / A × 100`
 - **Fee-adjusted ROI** (hold to settlement): `(100 - A - F) / (A + F) × 100`
 
-Example at 90¢ ask, $0.07 fee: gross ≈ 11.1%, net ≈ **3.1%**.
+Example at 90¢ ask, one contract, 1¢ taker fee: gross ≈ 11.1%, net ≈ **9.9%**.
 
-Discovery and `high_prob` use this net figure when `HP_USE_FEE_ADJUSTED_ROI=true`. Set `KALSHI_HP_ASSUME_ROUND_TRIP_FEES=true` (or use a non-`hold` post-fill mode) to require entries to clear two fees.
+Discovery and `high_prob` use this net figure when `HP_USE_FEE_ADJUSTED_ROI=true`. Set `KALSHI_HP_ASSUME_ROUND_TRIP_FEES=true` (or use a non-`hold` post-fill mode) to require entries to clear two fees. With two fees and the default 2% minimum, one-contract entries pass up to 96¢; with one fee, up to 97¢.

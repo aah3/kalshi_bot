@@ -25,7 +25,8 @@ cfg.HP_MIN_ROI_PCT = 2.0
 cfg.HP_MIN_YES_ASK = 85
 cfg.HP_MAX_YES_ASK = 97
 cfg.HP_STAKE_CENTS = 5000
-cfg.FEE_PER_CONTRACT_CENTS = 7.0
+cfg.FEE_TAKER_RATE = 0.07
+cfg.FEE_MAKER_RATE = 0.0175
 log_mod = types.ModuleType("logging_.structured_logger")
 
 
@@ -200,9 +201,22 @@ class TestHighProbEntry:
             min_yes_ask=85,
             min_roi_pct=2.0,
             post_fill_mode=PostFillMode.RESTING_TAKE_PROFIT,
+            entry_price_mode=EntryPriceMode.CROSS_SPREAD,
         )
         strat.add_watch_ticker("TEST-MKT")
-        assert strat.evaluate(_tick(88, 96)) is None
+        # 97c: 3c payout less two 1c fees is about 1%, under the 2% minimum.
+        assert strat.evaluate(_tick(93, 97)) is None
+
+    def test_round_trip_fee_gate_allows_asks_the_flat_fee_blocked(self):
+        for ask in (85, 90, 96):
+            strat = HighProbStrategy(
+                min_yes_ask=85,
+                min_roi_pct=2.0,
+                post_fill_mode=PostFillMode.RESTING_TAKE_PROFIT,
+                entry_price_mode=EntryPriceMode.CROSS_SPREAD,
+            )
+            strat.add_watch_ticker("TEST-MKT")
+            assert strat.evaluate(_tick(ask - 2, ask)) is not None, ask
 
     def test_no_duplicate_entry_while_watching(self):
         self.strat.evaluate(_tick(88, 90))

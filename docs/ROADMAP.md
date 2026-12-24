@@ -337,7 +337,7 @@ Select-String -Path kalshi_bot_demo.jsonl -Pattern "shutdown|kill switch|traceba
 | 3 | Realize **≥$5** loss vs that start (trade, mark-down, or manual) |
 | 4 | On next sync: `session loss limit exceeded` + kill switch |
 
-Run Test A and Test B in **separate** sessions; restore normal limits between them. Per-contract fees flow into P&L via `FEE_PER_CONTRACT_CENTS`, not a separate breaker.
+Run Test A and Test B in **separate** sessions; restore normal limits between them. Per-contract fees flow into P&L via `metrics/fees.py`, not a separate breaker.
 
 **Pass record (2026-06-18, production — Test B path):** Unplanned but clean. Command: `green_up` on `KXWCGAME-26JUN17GHAPAN-TIE`, prod profile (`KALSHI_PROD_DAILY_LOSS_LIMIT_CENTS=500`, `$1` max position). Bot ran ~35 min; ticker stayed `scanning` (YES ask 45–46¢ > `--entry-max 38`). No bot `ORDER_SENT` / no new blotter parent — manual Ghana–Panama WC legs (`KXWCGAME-26JUN17GHAPAN-GHA`, totals) marked down during the match. Monitor **Session −$4.86** matched breaker metric; portfolio sync tripped `session loss limit exceeded` (`session_pnl=-521`, `limit=-500`) → `kill switch activated — cancelling all orders and halting` → `graceful shutdown` (`open_blotter_trade_ids: []`, `open_exchange_orders: []`); process exit 0. **Note:** `RISK_BREACH` lines appeared on console (`--quiet`) but were not flushed to `kalshi_bot_prod.jsonl` before exit — grep console or fix log flush on kill-switch path for post-mortems.
 
@@ -975,7 +975,7 @@ New **`mean_reversion`** strategy for round-trip volatility capture in oscillati
 4. ~~Live circuit breaker Test B~~ — **prod signed 2026-06-18**; still need **demo** Test B + **Test A** (drawdown) with session notes
 5. Blotter ↔ exchange reconciliation on bot-driven orders for **each strategy you will run in prod** (`high_prob`, `green_up`, `mean_reversion` minimum)
 6. **`mean_reversion` demo certification** — 3 signed sessions per [MR-A runbook](#mean-reversion--demo-certification-runbook-phase-a) before prod micro-pilot
-7. Confirm `KALSHI_FEE_PER_CONTRACT_CENTS` matches your Kalshi fee tier (feeds high-prob ROI gate)
+7. Confirm `KALSHI_FEE_TAKER_RATE` / `KALSHI_FEE_MAKER_RATE` match the current Kalshi fee schedule (feeds high-prob ROI gate)
 
 **P1 — before unattended / 24×7 prod**
 

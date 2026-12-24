@@ -349,7 +349,7 @@ def test_stop_fill_closes_entry_leg_with_realised_pnl():
         entry_leg = legs[0]
         assert entry_leg.status == "stopped"
         assert entry_leg.exit_price == 43
-        expected_fee = int(config.FEE_PER_CONTRACT_CENTS * 1)
+        expected_fee = 2 + 2  # entry + exit taker fee
         assert entry_leg.realised_pnl_cents == (43 - 61) * 1 - expected_fee
 
         # Parent trade rolls up to "stopped" (not a plain "closed") so the
@@ -435,7 +435,7 @@ def test_stop_fill_buy_no_flattens_yes_at_complement_not_no_inventory():
         assert legs[0].side == "yes"
         assert legs[0].status == "stopped"
         assert legs[0].exit_price == 1
-        expected_fee = int(config.FEE_PER_CONTRACT_CENTS * 1)
+        expected_fee = 1 + 1  # entry + exit taker fee
         assert legs[0].realised_pnl_cents == (1 - 10) * 1 - expected_fee
         parent = [p for p in blotter.query_trades(status="stopped")
                   if p.trade_id == trade_id][0]
@@ -506,7 +506,7 @@ def test_delayed_stop_buy_no_fill_is_not_hedge_inventory():
         assert legs[0].side == "yes"
         assert legs[0].status == "stopped"
         assert legs[0].exit_price == 6
-        expected_fee = int(config.FEE_PER_CONTRACT_CENTS * 1)
+        expected_fee = 1 + 1  # entry + exit taker fee
         assert legs[0].realised_pnl_cents == (6 - 16) * 1 - expected_fee
     finally:
         (
@@ -598,7 +598,7 @@ def test_high_prob_exit_fill_closes_entry_leg_with_realised_pnl():
     from metrics.blotter import Blotter
     from strategy.high_prob_strategy import HighProbStrategy, PositionState
 
-    expected_fee = int(config.FEE_PER_CONTRACT_CENTS * 1)
+    expected_fee = 1 + 1  # entry + exit taker fee
     expected_pnl = (93 - 90) * 1 - expected_fee
 
     saved = (

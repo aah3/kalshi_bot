@@ -9,7 +9,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 cfg = types.ModuleType("config")
 cfg.LOG_LEVEL = "INFO"
 cfg.LOG_FILE = "test.jsonl"
-cfg.FEE_PER_CONTRACT_CENTS = 7.0
+cfg.FEE_TAKER_RATE = 0.07
+cfg.FEE_MAKER_RATE = 0.0175
 cfg.HP_USE_FEE_ADJUSTED_ROI = True
 cfg.HP_MIN_ROI_PCT = 2.0
 cfg.HP_MIN_YES_ASK = 85

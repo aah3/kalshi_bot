@@ -9,7 +9,8 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 cfg = types.ModuleType("config")
-cfg.FEE_PER_CONTRACT_CENTS = 7.0
+cfg.FEE_TAKER_RATE = 0.07
+cfg.FEE_MAKER_RATE = 0.0175
 cfg.HP_USE_FEE_ADJUSTED_ROI = True
 cfg.HP_ASSUME_ROUND_TRIP_FEES = False
 sys.modules["config"] = cfg
@@ -107,14 +108,14 @@ def test_min_volume_filter():
 def test_summarize_filter_rejections():
     markets = [
         _market("LOW-ASK", volume_24h=500, yes_ask=80),
-        _market("HIGH-ASK", volume_24h=500, yes_ask=97),
+        _market("HIGH-ASK", volume_24h=500, yes_ask=98),
         _market("OK", volume_24h=500, yes_ask=88),
     ]
     criteria = TickerCriteria(
         category="Sports",
         top_n=5,
         min_yes_ask=85,
-        max_yes_ask=97,
+        max_yes_ask=98,
         min_fee_adjusted_roi_pct=2.0,
         tradeable_only=False,
         live_only=False,
@@ -129,14 +130,14 @@ def test_summarize_filter_rejections():
 def test_near_miss_markets_when_none_selected():
     markets = [
         _market("LOW-ASK", volume_24h=500, yes_ask=80),
-        _market("HIGH-ASK", volume_24h=900, yes_ask=97),
+        _market("HIGH-ASK", volume_24h=900, yes_ask=98),
         _market("OK", volume_24h=500, yes_ask=88),
     ]
     criteria = TickerCriteria(
         category="Sports",
         top_n=2,
         min_yes_ask=85,
-        max_yes_ask=97,
+        max_yes_ask=98,
         min_fee_adjusted_roi_pct=2.0,
         tradeable_only=False,
         live_only=False,
@@ -165,13 +166,13 @@ def test_format_discovery_table_includes_drilldown_and_metadata():
 def test_format_discovery_table_shows_near_misses():
     markets = [
         _market("LOW-ASK", volume_24h=500, yes_ask=80),
-        _market("HIGH-ASK", volume_24h=900, yes_ask=97),
+        _market("HIGH-ASK", volume_24h=900, yes_ask=98),
     ]
     criteria = TickerCriteria(
         category="Sports",
         top_n=2,
         min_yes_ask=85,
-        max_yes_ask=97,
+        max_yes_ask=98,
         min_fee_adjusted_roi_pct=2.0,
         tradeable_only=False,
         live_only=False,
