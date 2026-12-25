@@ -41,6 +41,16 @@ LEAGUES = {
 }
 
 
+def best_prices(book: dict[str, Any]) -> list[float]:
+    """[bid, ask, contracts at the ask] for YES. An empty side gives a bid of 0 or an ask of 1.
+
+    Kalshi lists bids only. Buying YES means taking the best NO bid.
+    """
+    yes = max((float(p) for p, _ in book.get("yes_dollars") or []), default=0.0)
+    no, size = max(((float(p), float(n)) for p, n in book.get("no_dollars") or []), default=(0.0, 0.0))
+    return [yes, round(1 - no, 4), size]
+
+
 def series_of(ticker: str) -> str:
     return ticker.split("-", 1)[0]
 
@@ -243,10 +253,12 @@ class Replay:
             scored = old is not None and new.away + new.home > old.away + old.home
             if fresh and scored and new.scored_at is not None:
                 self._changes.append((event, new.scored_at, line.get("st", now)))
-        for ticker, (bid, ask) in (line.get("p") or {}).items():
+        for ticker, price in (line.get("p") or {}).items():
             game = self.games.get(ticker.rsplit("-", 1)[0])
-            if game is None:
+            # Two numbers instead of three: recorded before this was fixed, from prices up to 15 s old.
+            if game is None or len(price) < 3:
                 continue
+            bid, ask = price[:2]
             game.prices[ticker] = (bid, ask)
             self._history[ticker].append((now, _mid((bid, ask))))
 

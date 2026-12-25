@@ -38,6 +38,7 @@ from discovery.live_score_shadow import (
     LEAGUES,
     Replay,
     average_with_range,
+    best_prices,
     profit,
     series_of,
     share_already_priced,
@@ -48,7 +49,7 @@ from tools.parlay_shadow import ReadOnlyClient
 FIND_GAMES_EVERY = 300.0        # seconds
 START_EARLY = timedelta(minutes=5)
 LONGEST_GAME = timedelta(hours=4)
-SCORES_PER_CALL = 100           # Kalshi's limit
+PER_CALL = 100                  # Kalshi's limit for scores and for order books
 
 # Everything the win-chance rule and the delay report read. The rest is dropped.
 SCORE_FIELDS = (
@@ -164,18 +165,30 @@ class Recorder:
 
     async def _scores(self) -> tuple[float, dict[str, dict]]:
         ids, found = list(self._games), {}
-        for i in range(0, len(ids), SCORES_PER_CALL):
-            data = await self._client.get("/live_data/batch", milestone_ids=ids[i : i + SCORES_PER_CALL])
+        for i in range(0, len(ids), PER_CALL):
+            data = await self._client.get("/live_data/batch", milestone_ids=ids[i : i + PER_CALL])
             for item in data.get("live_datas", []):
                 found[item["milestone_id"]] = {f: item["details"].get(f) for f in SCORE_FIELDS}
         return self.now(), found
+
+    async def _prices(self) -> dict[str, list[float]]:
+        """[bid, ask, contracts at the ask] per team.
+
+        Read from the order books because /markets is cached for up to 15 seconds,
+        which makes the price look slower than the score.
+        """
+        tickers, found = [t for g in self._games.values() for t in g["teams"]], {}
+        for i in range(0, len(tickers), PER_CALL):
+            data = await self._client.get("/markets/orderbooks", tickers=tickers[i : i + PER_CALL])
+            for item in data.get("orderbooks", []):
+                found[item["ticker"]] = best_prices(item.get("orderbook_fp") or {})
+        return found
 
     async def look(self) -> None:
         """Read every score and price once and save what changed."""
         if not self._games:
             return
-        tickers = [t for g in self._games.values() for t in g["teams"]]
-        (score_at, scores), markets = await asyncio.gather(self._scores(), self._client.markets(tickers))
+        (score_at, scores), books = await asyncio.gather(self._scores(), self._prices())
         line: dict[str, Any] = {"k": "look", "t": round(self.now(), 2), "st": round(score_at, 2)}
         changed = {}
         for mid, details in scores.items():
@@ -183,11 +196,10 @@ class Recorder:
                 self._last_scores[mid] = details
                 changed[self._games[mid]["event"]] = details
         prices = {}
-        for market in markets:
-            price = [float(market.get("yes_bid_dollars") or 0), float(market.get("yes_ask_dollars") or 0)]
-            if price != self._last_prices.get(market["ticker"]):
-                self._last_prices[market["ticker"]] = price
-                prices[market["ticker"]] = price
+        for ticker, price in books.items():
+            if price != self._last_prices.get(ticker):
+                self._last_prices[ticker] = price
+                prices[ticker] = price
         if changed:
             line["s"] = changed
             self.score_changes += len(changed)
