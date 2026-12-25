@@ -1,0 +1,7 @@
+# Money settings for tools/favorite_dips.py (practice only, see docs/FAVORITE_DIPS.md).
+# The betting rule itself is fixed in strategy/favorite_dips.py.
+
+bankroll_dollars: 1000     # practice money to start with
+bet_pct: 1                 # cost of one order, as a share of the current bankroll
+max_committed_pct: 25      # most money in waiting orders and open bets together
+daily_loss_pct: 5          # stop buying for the day after losing this much (resets at 6 AM US Eastern)

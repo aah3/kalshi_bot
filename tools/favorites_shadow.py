@@ -76,14 +76,14 @@ def shadow_dir() -> Path:
 def get(path: str, **params: Any) -> dict[str, Any]:
     """Public Kalshi data. GET is the only thing this file can do."""
     url = config.PROD_BASE_URL + path + ("?" + urllib.parse.urlencode(params) if params else "")
-    for attempt in range(12):
+    for attempt in range(40):      # up to two minutes: Kalshi limits requests per connection
         try:
             with urllib.request.urlopen(url, timeout=20) as resp:
                 return json.load(resp)
         except urllib.error.HTTPError as exc:
             if exc.code != 429 and exc.code < 500:
                 raise
-            time.sleep(min(0.3 * 1.6**attempt, 10))
+            time.sleep(min(0.3 * 1.3**attempt, 3))
     raise OSError(f"Kalshi kept refusing {path}")
 
 
@@ -197,13 +197,17 @@ class Recorder:
         if not times or self._now() > min(times) + LATE_LIMIT:
             line["missed"] = True
         else:
-            line["quotes"] = {m["ticker"]: [float(m.get("yes_bid_dollars") or 0), float(m.get("yes_ask_dollars") or 0)]
-                              for m in markets}
-            line["picks"] = pick([m for m in markets if m.get("status") == "active"])
-            for trade in line["picks"]:
-                book = self._get(f"/markets/{trade['ticker']}/orderbook")
-                trade["on_offer"] = on_offer(book, trade["side"], trade["price"])
+            line.update(self._decide(markets))
         self._save(line)
+
+    def _decide(self, markets: list[dict[str, Any]]) -> dict[str, Any]:
+        """What to save about a game we looked at on time."""
+        picks = pick([m for m in markets if m.get("status") == "active"])
+        for trade in picks:
+            book = self._get(f"/markets/{trade['ticker']}/orderbook")
+            trade["on_offer"] = on_offer(book, trade["side"], trade["price"])
+        return {"quotes": {m["ticker"]: [float(m.get("yes_bid_dollars") or 0), float(m.get("yes_ask_dollars") or 0)]
+                           for m in markets}, "picks": picks}
 
     def _save(self, line: dict[str, Any]) -> None:
         append_line(self._folder / "checks.jsonl", line)
