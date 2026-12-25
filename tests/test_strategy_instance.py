@@ -183,7 +183,7 @@ def test_example_prod_yaml_loads():
         return
     inst = load_strategy_instance(path)
     assert inst.id == "gu_sports_underdog_prod"
-    assert inst.risk.max_position_cents == 100
+    assert inst.risk.max_position_cents == 300
     assert inst.risk.max_concurrent_positions == 1
     assert inst.risk.daily_loss_limit_cents == 500
     assert inst.risk.max_drawdown_pct == 0.50
@@ -213,7 +213,7 @@ def test_example_hp_prod_yaml_loads():
     inst = load_strategy_instance(path)
     assert inst.id == "hp_sports_favorites_prod"
     assert inst.strategy == "high_prob"
-    assert inst.risk.max_position_cents == 100
+    assert inst.risk.max_position_cents == 300
     assert inst.risk.max_concurrent_positions == 1
     assert inst.risk.scope == "sleeve"
     assert inst.persistence.db_path == "data/kalshi_bot_prod_hp_sports.db"
