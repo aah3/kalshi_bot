@@ -1,4 +1,4 @@
-# Production $1 micro-pilot — high_prob Sports sleeve (StrategyInstance).
+# Production sports sleeve — high_prob (StrategyInstance). $3 session cap.
 # Real money. Do not reuse the demo YAML against prod keys.
 # Isolated DB/log so it can run beside gu_sports_underdog_prod.
 # Usage:
@@ -54,13 +54,13 @@ strategy_params:
   hp_entry_mode: cross_spread
   hp_exit_mode: cross_spread
   hp_post_fill: tp_and_stop
-  hp_stake_cents: 100
+  hp_stake_cents: 300
   hp_take_profit_pct: 0.25
   hp_stop_loss: 0.10
   hp_max_cycles: 0
 
 risk:
-  max_position_cents: 100
+  max_position_cents: 300
   max_concurrent_positions: 1
   daily_loss_limit_cents: 500
   scope: sleeve
