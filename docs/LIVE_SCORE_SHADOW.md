@@ -22,6 +22,10 @@ and prints a status line each minute. It finds NBA, WNBA and college games by it
 and waits when none are on. Files are in `data/live_score/`. It makes about one
 request a second, on top of what a running bot uses.
 
+Prices come from the order books, because Kalshi's market list is cached for up to
+15 seconds. Recordings made before December 25, 2026 used that list, so `report`
+skips their prices.
+
 ## Reading the report
 
 - **Usual delay**: from the feed's own time for the points to when we saw them.
@@ -43,6 +47,7 @@ request a second, on top of what a running bot uses.
 
 ## What it cannot tell you
 
-- Whether more than one contract would have filled at that price.
+- What a larger order would have cost. The recording does save how many contracts
+  were for sale at the best price.
 - Anything about games whose feed has no play times. Those are recorded, but not
   traded or timed.

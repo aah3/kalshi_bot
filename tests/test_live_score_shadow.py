@@ -83,9 +83,19 @@ def test_split_teams():
     assert ls.split_teams(EVENT, [NYK]) is None
 
 
+def test_best_prices():
+    assert ls.best_prices({"yes_dollars": [["0.3", "1"]], "no_dollars": [["0.65", "4"], ["0.6", "9"]]}) == [0.3, 0.35, 4]
+    assert ls.best_prices({"yes_dollars": None, "no_dollars": []}) == [0, 1, 0]
+
+
+def test_old_recordings_with_cached_prices_are_ignored():
+    old = {NYK: CHEAP[NYK][:2]}
+    assert not _replay((1000, _details(40, 55), old), (1002, None, None), (1004, None, None)).trades
+
+
 # ── Practice trades ──────────────────────────────────────────────────────────
 
-CHEAP = {NYK: [0.50, 0.51]}    # home leads by 15 but costs 51c
+CHEAP = {NYK: [0.50, 0.51, 9]}    # home leads by 15 but costs 51c
 
 
 def test_buys_when_cheap_and_price_holds():
@@ -96,7 +106,7 @@ def test_buys_when_cheap_and_price_holds():
 
 
 def test_missed_when_price_moves_before_the_next_look():
-    r = _replay((998, _details(40, 55), CHEAP), (1000, None, {NYK: [0.80, 0.81]}))
+    r = _replay((998, _details(40, 55), CHEAP), (1000, None, {NYK: [0.80, 0.81, 9]}))
     assert [t.filled for t in r.trades] == [False]
 
 
@@ -106,8 +116,8 @@ def test_each_team_is_bought_once_per_game():
 
 
 @pytest.mark.parametrize("details, prices", [
-    (_details(40, 55), {NYK: [0.80, 0.83]}),                        # fairly priced
-    (_details(40, 55), {NYK: [0.40, 0.51]}),                        # spread too wide
+    (_details(40, 55), {NYK: [0.80, 0.83, 9]}),                        # fairly priced
+    (_details(40, 55), {NYK: [0.40, 0.51, 9]}),                        # spread too wide
     (_details(40, 55, delayed=True), CHEAP),
     (_details(40, 55, status="closed"), CHEAP),
     (_details(40, 55, scored=800), CHEAP),                          # stuck feed
@@ -129,9 +139,9 @@ def test_hole_in_recording_cancels_a_waiting_trade():
 # ── Delay ────────────────────────────────────────────────────────────────────
 
 def test_reaction_measures_delay_and_share_priced():
-    looks = [(990, _details(40, 40, scored=980), {NYK: [0.49, 0.51]})]
-    looks += [(996, None, None), (1002, None, {NYK: [0.54, 0.56]}), (1008, _details(40, 43, scored=1000), None)]
-    looks += [(1014, None, {NYK: [0.59, 0.61]})] + [(1020 + 6 * i, None, None) for i in range(10)]
+    looks = [(990, _details(40, 40, scored=980), {NYK: [0.49, 0.51, 9]})]
+    looks += [(996, None, None), (1002, None, {NYK: [0.54, 0.56, 9]}), (1008, _details(40, 43, scored=1000), None)]
+    looks += [(1014, None, {NYK: [0.59, 0.61, 9]})] + [(1020 + 6 * i, None, None) for i in range(10)]
     r = _replay(*looks)
     (reaction,) = r.reactions()
     assert reaction.delay == 8
@@ -140,7 +150,7 @@ def test_reaction_measures_delay_and_share_priced():
 
 
 def test_score_change_across_a_hole_is_not_timed():
-    looks = [(1000, _details(40, 40, scored=990), {NYK: [0.49, 0.51]}), (1100, _details(40, 43, scored=1050), None)]
+    looks = [(1000, _details(40, 40, scored=990), {NYK: [0.49, 0.51, 9]}), (1100, _details(40, 43, scored=1050), None)]
     looks += [(1100 + 10 * i, None, None) for i in range(1, 9)]
     assert not _replay(*looks).reactions()
 
@@ -149,7 +159,7 @@ def test_score_change_across_a_hole_is_not_timed():
 
 class FakeClient:
     def __init__(self, start):
-        self.start, self.details, self.price, self.calls = start, _details(0, 0, period=1, clock="12:00"), ("0.4900", "0.5100"), []
+        self.start, self.details, self.calls = start, _details(0, 0, period=1, clock="12:00"), []
 
     async def get(self, path, **params):
         self.calls.append(path)
@@ -165,13 +175,13 @@ class FakeClient:
         if path.endswith("/candlesticks"):
             return {"candlesticks": [{"yes_bid": {"close_dollars": "0.4900"}, "yes_ask": {"close_dollars": "0.5100"}},
                                      {"yes_bid": {"close_dollars": None}, "yes_ask": {"close_dollars": "1.0000"}}]}
+        if path == "/markets/orderbooks":
+            assert params["tickers"] == [SAS, NYK]
+            book = {"yes_dollars": [["0.0100", "5.00"], ["0.4900", "7.00"]], "no_dollars": [["0.4900", "30.50"], ["0.0200", "1.00"]]}
+            return {"orderbooks": [{"ticker": t, "orderbook_fp": book} for t in params["tickers"]]}
         assert path == "/live_data/batch"
         assert params["milestone_ids"] == ["m1"]
         return {"live_datas": [{"milestone_id": "m1", "type": "basketball_game", "details": {**self.details, "last_play": "x"}}]}
-
-    async def markets(self, tickers):
-        assert tickers == [SAS, NYK]
-        return [{"ticker": t, "yes_bid_dollars": self.price[0], "yes_ask_dollars": self.price[1]} for t in tickers]
 
 
 def test_recorder_writes_changes_and_drops_finished_games(tmp_path):
@@ -194,6 +204,7 @@ def test_recorder_writes_changes_and_drops_finished_games(tmp_path):
     assert [r["k"] for r in rows] == ["game", "game", "look", "look", "look"]
     assert rows[1]["pregame"] == {SAS: 0.5, NYK: 0.5}
     assert set(rows[2]) >= {"s", "p"} and "last_play" not in rows[2]["s"][EVENT]
+    assert rows[2]["p"] == {SAS: [0.49, 0.51, 30.5], NYK: [0.49, 0.51, 30.5]}
     assert "s" not in rows[3] and "p" not in rows[3]
     assert rows[4]["s"][EVENT]["status"] == "closed"
     assert recorder.games == 0
