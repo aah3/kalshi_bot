@@ -4,6 +4,7 @@ Production-grade automated trading system for [Kalshi](https://kalshi.com) binar
 
 ### Recent updates
 
+- **Bet sizing test (2026-12-25)** — `tools/bet_sizing.py` replays past orders under flat, percent and Kelly sizing and compares profit, worst fall and the chance of losing half. It places nothing. See [docs/BET_SIZING.md](docs/BET_SIZING.md).
 - **Heavy favorites recorder (2026-12-25)** — `tools/favorites_shadow.py` logs practice purchases of game winner favorites at 90c or more, with the contracts on offer and the result. It places nothing. See [docs/FAVORITES_SHADOW.md](docs/FAVORITES_SHADOW.md).
 - **Live score recorder (2026-12-24)** — `tools/live_score_shadow.py` saves live basketball scores and prices side by side, measures how late the score reaches us, and logs practice trades. It places nothing. See [docs/LIVE_SCORE_SHADOW.md](docs/LIVE_SCORE_SHADOW.md).
 - **Practice-only parlay pricer (2026-12-24)** — `tools/parlay_shadow.py` records live parlay (combo) requests and what we would have charged, then scores that against the price paid and the result. It places nothing. See [docs/PARLAY_SHADOW.md](docs/PARLAY_SHADOW.md).
