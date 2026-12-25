@@ -20,6 +20,7 @@ __pycache__/
 kalshi_bot.jsonl
 kalshi_bot_*.jsonl
 data/*.jsonl
+data/favorites/
 data/parlay_shadow/
 data/live_score/
 testing.txt
