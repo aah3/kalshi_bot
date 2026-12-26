@@ -4,6 +4,7 @@ Production-grade automated trading system for [Kalshi](https://kalshi.com) binar
 
 ### Recent updates
 
+- **80c practice order (2026-12-26)** — the favorites practice run now also orders the same games at 80c, with its own bankroll and record.
 - **70c favorites strategy, practice mode (2026-12-25)** — `tools/favorite_dips.py` finds every game winner favorite at 90c or more, orders it at 70c with practice money, and follows it to the end of the game, with a bet size, a cap on money committed and a daily loss limit. It places nothing. See [docs/FAVORITE_DIPS.md](docs/FAVORITE_DIPS.md).
 - **Bet sizing test (2026-12-25)** — `tools/bet_sizing.py` replays past orders under flat, percent and Kelly sizing and compares profit, worst fall and the chance of losing half. It places nothing. See [docs/BET_SIZING.md](docs/BET_SIZING.md).
 - **Heavy favorites recorder (2026-12-25)** — `tools/favorites_shadow.py` logs practice purchases of game winner favorites at 90c or more, with the contracts on offer and the result. It places nothing. See [docs/FAVORITES_SHADOW.md](docs/FAVORITES_SHADOW.md).

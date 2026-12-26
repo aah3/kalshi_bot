@@ -4,10 +4,11 @@ strategy/favorite_dips.py — buy a heavy favorite only if it dips
 The rule and the money limits, with no connection to Kalshi: this file cannot send
 an order. tools/favorite_dips.py runs it in practice mode.
 
-The rule is the one being tested in the weekly check. Do not change it here:
+The 70c rule is the one being tested in the weekly check. Do not change it here:
   1. Look once per game, before it starts.
   2. If a side of the game winner market is priced at 90c or more (the middle of bid
      and ask) and the spread is 10c or less, leave a buy order for it at 70c.
+     A second account does the same at 80c, to compare.
   3. Leave the order in until the game ends, and hold a filled bet to the end.
 """
 
@@ -23,7 +24,7 @@ import yaml
 from metrics.fees import trading_fee_cents
 from risk.trading_day import trading_day_start
 
-ORDER_CENTS = 70
+ORDER_PRICES = (70, 80)      # cents, each with its own account
 
 
 @dataclass(frozen=True)
@@ -63,15 +64,16 @@ class Order:
     contracts: int
     placed: float
     filled: float | None = None
+    price: int = 70         # cents; lines saved before the 80c order existed have no price
 
     @property
     def cost_cents(self) -> int:
-        return order_cost(self.contracts)
+        return order_cost(self.contracts, self.price)
 
 
-def order_cost(contracts: int) -> int:
+def order_cost(contracts: int, price: int) -> int:
     """Price plus fee, the most this order can lose."""
-    return contracts * ORDER_CENTS + trading_fee_cents(ORDER_CENTS, contracts, is_taker=False)
+    return contracts * price + trading_fee_cents(price, contracts, is_taker=False)
 
 
 def choose(picks: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -85,6 +87,7 @@ class Account:
     """Open orders, the bankroll, and whether the next order is allowed."""
 
     settings: Settings
+    price: int = 70                                                 # of every order, in cents
     open: dict[str, Order] = field(default_factory=dict)            # by ticker
     booked: list[tuple[float, int]] = field(default_factory=list)   # (when the game ended, profit in cents)
 
@@ -107,12 +110,12 @@ class Account:
         if self.daily_loss_reached(now):
             return 0, "daily loss limit"
         budget = self.bankroll_cents * self.settings.bet_pct / 100
-        contracts = max(0, int(budget // ORDER_CENTS))
-        while contracts and order_cost(contracts) > budget:
+        contracts = max(0, int(budget // self.price))
+        while contracts and order_cost(contracts, self.price) > budget:
             contracts -= 1
         if not contracts:
             return 0, "bankroll too small"
-        if self.committed_cents + order_cost(contracts) > self.bankroll_cents * self.settings.max_committed_pct / 100:
+        if self.committed_cents + order_cost(contracts, self.price) > self.bankroll_cents * self.settings.max_committed_pct / 100:
             return 0, "money cap"
         return contracts, ""
 
