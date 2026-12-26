@@ -1,4 +1,4 @@
-# 70c favorites strategy (practice mode)
+# 70c and 80c favorites orders (practice mode)
 
 `tools/favorite_dips.py` runs the strategy with practice money on live Kalshi prices.
 **It cannot send a real order.** That part has not been written, on purpose: whether the
@@ -16,6 +16,13 @@ rule makes money is still being tested.
 4. **Finish.** A filled bet is held until Kalshi pays out. An unfilled order ends with
    the game.
 
+The same program also runs a second account that orders the same games at **80c**, with
+its own bankroll, limits and record. It fills more often, so it teaches us sooner. On past
+games since August it made +3.7c per contract (give or take 2.7c) on 736 filled orders,
+against +5.0c (give or take 3.9c) on 479 at 70c. The 80c price was picked after comparing
+many, so only new games can prove it. The two bet on the same games: do not add their
+results together, and do not treat them as spreading risk.
+
 Several games at once each get their own order, first come first served, until the money
 cap is reached.
 
@@ -30,11 +37,12 @@ It reads public data only, so it needs no key.
 
 `run` goes on until Ctrl+C (or `--minutes N`). After a restart it picks up its open orders
 and reads the prices it missed, so a dip while it was off still counts. Games that came due
-while it was off are not bet on. Files are in `data/favorite_dips/`.
+while it was off are not bet on. Files are in `data/favorite_dips/`,
+and in `data/favorite_dips/80c/` for the 80c account.
 
 ## Money settings
 
-In `config/favorite_dips.yaml`:
+In `config/favorite_dips.yaml`. Each account gets these separately:
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -47,7 +55,9 @@ In `config/favorite_dips.yaml`:
 loses. On the 2,971 past orders since August, a 25% cap skipped 57 (2%), 15% skipped 386
 (13%), and without a cap the most in use at once was 43%.
 
-The rule itself (90c, 70c, hold to the end) is fixed in `strategy/favorite_dips.py`. It
+The 25% figures are for 70c orders. At 80c more of them can fill at once.
+
+The 70c rule (90c, 70c, hold to the end) is fixed in `strategy/favorite_dips.py`. It
 must stay the same as the weekly check, or the two stop describing the same strategy.
 
 ## Where it differs from the weekly check

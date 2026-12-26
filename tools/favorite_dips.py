@@ -1,8 +1,9 @@
 """
-tools/favorite_dips.py — practice run of the 70c favorites strategy (places nothing)
+tools/favorite_dips.py — practice run of the 70c and 80c favorites orders (places nothing)
 
 Finds every game winner favorite at 90c or more, "orders" it at 70c with practice
-money, and follows the order on live Kalshi prices until the game ends. The rule and
+money, and follows the order on live Kalshi prices until the game ends. A second account
+with its own bankroll orders the same games at 80c. The rule and
 the money limits are in strategy/favorite_dips.py, the settings in
 config/favorite_dips.yaml.
 
@@ -11,7 +12,7 @@ It only reads public data, so it needs no key.
   python tools/favorite_dips.py run        # until Ctrl+C
   python tools/favorite_dips.py report
 
-Files go to data/favorite_dips/ (KALSHI_DATA_DIR).
+Files go to data/favorite_dips/ for 70c and data/favorite_dips/80c/ (KALSHI_DATA_DIR).
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
 from orchestration.instance_lock import acquire_instance_lock
-from strategy.favorite_dips import ORDER_CENTS, Account, Order, Settings, choose, load_settings
+from strategy.favorite_dips import ORDER_PRICES, Account, Order, Settings, choose, load_settings
 from tools.favorites_shadow import LIST_EVERY, Recorder, append_line, get, pick, read_lines
 
 SETTINGS_FILE = Path(__file__).resolve().parent.parent / "config" / "favorite_dips.yaml"
@@ -43,8 +44,10 @@ WINDOW = 190 * 60
 OVERLAP = 5 * 60            # read the last minutes again, in case Kalshi was late with them
 
 
-def practice_dir() -> Path:
+def practice_dir(price: int = 70) -> Path:
     path = Path(config.DATA_DIR) / "favorite_dips"
+    if price != 70:     # the 70c files were here first
+        path /= f"{price}c"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -67,9 +70,9 @@ def lowest_price(candle: dict[str, Any], side: str) -> float:
     return min((p for p in offers if p is not None), default=100.0)
 
 
-def load_account(folder: Path, settings: Settings) -> Account:
+def load_account(folder: Path, settings: Settings, price: int = 70) -> Account:
     """Rebuild the open orders and the bankroll from the saved lines."""
-    account = Account(settings)
+    account = Account(settings, price)
     for line in read_lines(folder / "checks.jsonl"):
         if line.get("order"):
             account.open[line["order"]["ticker"]] = Order(**line["order"])
@@ -89,9 +92,9 @@ class Trader(Recorder):
     """Looks at each game once (Recorder does the timing), then follows the practice orders."""
 
     def __init__(self, folder: Path, settings: Settings, fetch: Callable[..., dict] = get,
-                 now: Callable[[], float] = time.time) -> None:
+                 now: Callable[[], float] = time.time, price: int = 70) -> None:
         super().__init__(folder, fetch, now)
-        self.account = load_account(folder, settings)
+        self.account = load_account(folder, settings, price)
         self._read_to: dict[str, float] = {}    # ticker -> prices already read up to here
 
     # Recorder calls these two for each game that is due.
@@ -104,16 +107,16 @@ class Trader(Recorder):
         if skipped:
             return {"skipped": skipped, "ticker": choice["ticker"]}
         return {"order": asdict(Order(choice["ticker"], markets[0]["event_ticker"], choice["side"],
-                                      choice["middle"], contracts, now))}
+                                      choice["middle"], contracts, now, price=self.account.price))}
 
     def _save(self, line: dict[str, Any]) -> None:
         super()._save(line)
         if line.get("order"):
             order = Order(**line["order"])
             self.account.open[order.ticker] = order
-            say(f"order  {order.ticker} {order.side} at {ORDER_CENTS}c x {order.contracts}, now {100 * order.start:.1f}c")
+            say(f"order  {order.ticker} {order.side} at {order.price}c x {order.contracts}, now {100 * order.start:.1f}c")
         elif line.get("skipped"):
-            say(f"skip   {line['ticker']}: {line['skipped']}")
+            say(f"skip   {line['ticker']} at {self.account.price}c: {line['skipped']}")
 
     def _log(self, kind: str, ticker: str, at: float, **more: Any) -> None:
         append_line(self._folder / "orders.jsonl", {"type": kind, "ticker": ticker, "at": at, **more})
@@ -134,12 +137,12 @@ class Trader(Recorder):
             if order.filled is None and ticker in archived:
                 self._cancel(order, "prices no longer available")
                 continue
-            if order.filled is None and paid == 0:      # a loser's price passes 70c on its way to zero
+            if order.filled is None and paid == 0:      # a loser's price passes ours on its way to zero
                 self._fill(order, at)
             filled = order.filled is not None
             profit = self.account.close(ticker, paid, at)
             self._log("end", ticker, at, paid=paid, profit_cents=profit)
-            say(f"end    {ticker} " + (f"paid {100 * paid:.0f}c, profit {dollars(profit)}, "
+            say(f"end    {ticker} at {order.price}c " + (f"paid {100 * paid:.0f}c, profit {dollars(profit)}, "
                                        f"bankroll {dollars(self.account.bankroll_cents)}" if filled else "never filled"))
         if self.account.daily_loss_reached(self._now()):
             for order in [o for o in self.account.open.values() if o.filled is None]:
@@ -148,12 +151,12 @@ class Trader(Recorder):
     def _fill(self, order: Order, at: float) -> None:
         self._log("fill", order.ticker, at)
         order.filled = at
-        say(f"filled {order.ticker} {order.side} at {ORDER_CENTS}c x {order.contracts}")
+        say(f"filled {order.ticker} {order.side} at {order.price}c x {order.contracts}")
 
     def _cancel(self, order: Order, why: str) -> None:
         self._log("cancel", order.ticker, self._now(), why=why)
         del self.account.open[order.ticker]
-        say(f"cancel {order.ticker}: {why}")
+        say(f"cancel {order.ticker} at {order.price}c: {why}")
 
     def _ended_markets(self) -> tuple[dict[str, dict[str, Any]], set[str]]:
         """Markets of ours that have paid out, and those Kalshi has moved to its archive."""
@@ -174,7 +177,7 @@ class Trader(Recorder):
         return ended, archived
 
     def _find_fills(self, orders: list[Order]) -> list[tuple[Order, float]]:
-        """An order fills only when the price goes below it. At 70c exactly, others may be ahead of us."""
+        """An order fills only when the price goes below it. At our exact price, others may be ahead of us."""
         now, fills = self._now(), []
         orders = sorted(orders, key=lambda o: self._read_to.get(o.ticker, o.placed))
         for i in range(0, len(orders), BATCH):
@@ -191,7 +194,7 @@ class Trader(Recorder):
                     for candle in market.get("candlesticks", []):
                         at = candle["end_period_ts"]
                         # Skip the minute we ordered in: its low may be from before the order.
-                        if at - 60 >= order.placed and lowest_price(candle, order.side) < ORDER_CENTS:
+                        if at - 60 >= order.placed and lowest_price(candle, order.side) < order.price:
                             fills.append((order, at))
                             del left[order.ticker]
                             break
@@ -223,19 +226,23 @@ def run(settings: Settings, minutes: float) -> None:
     lock = acquire_instance_lock(folder / "orders")
     if lock is None:
         raise SystemExit("[dips] Already running in another window.")
-    trader = Trader(folder, settings)
-    say(f"Practice only: no real orders. Bankroll {dollars(trader.account.bankroll_cents)}, files in {folder}")
+    traders = [Trader(practice_dir(price), settings, price=price) for price in ORDER_PRICES]
+    say(f"Practice only: no real orders. Files in {folder}")
     stop_at = time.monotonic() + minutes * 60 if minutes else math.inf
-    next_list = 0.0
+    next_list = dict.fromkeys(ORDER_PRICES, 0.0)
     while time.monotonic() < stop_at:
         began = time.monotonic()
         # In this order, so new orders see today's losses and the freed money. Each step gets
         # its own try: a failed listing must not make us late for a game we already know.
-        attempt(trader.follow_orders)
-        if began >= next_list and attempt(trader.list_games):
-            next_list = began + LIST_EVERY
-            say(status(trader))
-        attempt(trader.check_due)
+        for trader in traders:
+            attempt(trader.follow_orders)
+            attempt(trader.check_due)
+        for trader in traders:
+            price = trader.account.price
+            if began >= next_list[price] and attempt(trader.list_games):
+                next_list[price] = began + LIST_EVERY
+                say(status(trader))
+            attempt(trader.check_due)
         time.sleep(max(0.0, min(POLL_SECONDS - (time.monotonic() - began), stop_at - time.monotonic())))
 
 
@@ -243,14 +250,14 @@ def status(trader: Trader) -> str:
     account = trader.account
     held = sum(o.filled is not None for o in account.open.values())
     upcoming = min(trader.waiting.values(), default=None)
-    return (f"games ahead {len(trader.waiting)}, orders waiting {len(account.open) - held}, bets held {held}, "
+    return (f"{account.price}c: games ahead {len(trader.waiting)}, orders waiting {len(account.open) - held}, bets held {held}, "
             f"money committed {dollars(account.committed_cents)} of {dollars(account.bankroll_cents)}"
             + (f", next game check {datetime.fromtimestamp(upcoming):%b %d %H:%M}" if upcoming else ""))
 
 
-def format_report(folder: Path, settings: Settings) -> str:
+def format_report(folder: Path, settings: Settings, price: int = 70) -> str:
     checks, lines = read_lines(folder / "checks.jsonl"), read_lines(folder / "orders.jsonl")
-    account = load_account(folder, settings)
+    account = load_account(folder, settings, price)
     filled = {line["ticker"] for line in lines if line["type"] == "fill"}
     ends = [line for line in lines if line["type"] == "end"]
     bets = [line for line in ends if line["ticker"] in filled]
@@ -258,6 +265,7 @@ def format_report(folder: Path, settings: Settings) -> str:
     canceled = Counter(line["why"] for line in lines if line["type"] == "cancel")
     held = sum(o.filled is not None for o in account.open.values())
     text = [
+        f"Orders at {price}c",
         f"Games checked: {sum(not c.get('missed') for c in checks)}   "
         f"missed because the program was off or late: {sum(bool(c.get('missed')) for c in checks)}",
         f"Orders placed: {sum(bool(c.get('order')) for c in checks)}   filled: {len(filled)}   "
@@ -270,14 +278,14 @@ def format_report(folder: Path, settings: Settings) -> str:
         f"Bankroll: {dollars(settings.bankroll_dollars * 100)} -> {dollars(account.bankroll_cents)}",
     ]
     if bets:
-        need = (ORDER_CENTS + 100 * config.FEE_MAKER_RATE * ORDER_CENTS / 100 * (1 - ORDER_CENTS / 100))
+        need = price + 100 * config.FEE_MAKER_RATE * price / 100 * (1 - price / 100)
         text.append(f"Won {100 * sum(b['paid'] for b in bets) / len(bets):.1f}% of finished bets, "
                     f"needs {need:.1f}% to break even. Do not judge it before 600 bets.")
     return "\n".join(text)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Practice run of the 70c favorites strategy. Places nothing.")
+    parser = argparse.ArgumentParser(description="Practice run of the 70c and 80c favorites orders. Places nothing.")
     parser.add_argument("--settings", default=SETTINGS_FILE, help="money settings (default: config/favorite_dips.yaml)")
     commands = parser.add_subparsers(dest="command", required=True)
     runner = commands.add_parser("run", help="find games and follow practice orders")
@@ -289,7 +297,8 @@ def main() -> None:
     except (OSError, ValueError) as exc:
         raise SystemExit(f"[dips] {exc}")
     try:
-        run(settings, args.minutes) if args.command == "run" else print(format_report(practice_dir(), settings))
+        run(settings, args.minutes) if args.command == "run" else print(
+            "\n\n".join(format_report(practice_dir(price), settings, price) for price in ORDER_PRICES))
     except KeyboardInterrupt:
         pass
 

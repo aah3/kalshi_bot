@@ -84,7 +84,7 @@ def test_one_bet_per_game_prefers_the_team_to_win():
 
 def test_order_is_one_percent_of_the_bankroll_with_its_fee():
     assert Account(Settings()).size(START) == (14, "")
-    assert order_cost(14) == 14 * 70 + 6 <= 1000
+    assert order_cost(14, 70) == 14 * 70 + 6 <= 1000
     # $100 buys one contract: 70c plus a 1c fee. $70 is not enough for the fee.
     assert Account(Settings(bankroll_dollars=100)).size(START) == (1, "")
     assert Account(Settings(bankroll_dollars=70)).size(START) == (0, "bankroll too small")
@@ -119,6 +119,11 @@ def test_bad_settings_are_refused(tmp_path, text):
 
 def test_shipped_settings():
     assert load_settings(fd.SETTINGS_FILE) == Settings(1000, 1, 25, 5)
+
+
+def test_80c_account_buys_fewer_contracts():
+    assert Account(Settings(), 80).size(START) == (12, "")
+    assert order_cost(12, 80) == 12 * 80 + 4
 
 
 # ── Practice fills ───────────────────────────────────────────────────────────
@@ -196,6 +201,33 @@ def test_daily_loss_cancels_waiting_orders_but_keeps_bets(tmp_path):
     assert list(account.open) == ["KXNBAGAME-Y-A"]
     text = run.report()
     assert "canceled, daily loss limit: 1" in text and "skipped, daily loss limit: 1" in text
+
+
+def test_80c_order_fills_on_a_smaller_dip_and_keeps_its_own_record(tmp_path):
+    kalshi, now = FakeKalshi(market("KXNBAGAME-X-A", 0.92, 0.93)), [START + 5]
+    kalshi.candles["KXNBAGAME-X-A"] = [candle(START + 600, ask_low=0.75)]
+    accounts = {}
+    for price in (70, 80):
+        (tmp_path / str(price)).mkdir()
+        trader = fd.Trader(tmp_path / str(price), Settings(), kalshi, lambda: now[0], price)
+        now[0] = START - 60
+        trader.list_games()
+        now[0] = START + 5
+        trader.check_due()
+        now[0] = START + 900
+        trader.follow_orders()
+        accounts[price] = fd.load_account(tmp_path / str(price), Settings(), price)     # as after a restart
+    assert accounts[70].open["KXNBAGAME-X-A"].filled is None
+    order = accounts[80].open["KXNBAGAME-X-A"]
+    assert (order.price, order.contracts, order.filled) == (80, 12, START + 600)
+    assert accounts[80].close(order.ticker, 1.0, START) == 12 * 20 - 4
+    assert fd.format_report(tmp_path / "80", Settings(), 80).startswith("Orders at 80c")
+
+
+def test_records_from_before_the_80c_order_still_load(tmp_path):
+    old = {"ticker": "T", "event": "E", "side": "yes", "start": 0.92, "contracts": 14, "placed": START, "filled": None}
+    fs.append_line(tmp_path / "checks.jsonl", {"event": "E", "at": START, "order": old})
+    assert fd.load_account(tmp_path, Settings()).committed_cents == 986
 
 
 def test_archived_market_without_prices_is_not_called_unfilled(one_game):
