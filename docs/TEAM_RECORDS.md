@@ -49,15 +49,12 @@ is luck.
 
 Each one has a test that can end it.
 
-1. **Late player news** (NBA first, then NHL goalies). Records are old news; who plays
-   tonight is not. The NBA publishes its injury report through the day and past reports
-   are archived. Line each change up with our 1-minute prices and measure how long the
-   price takes to move. *Drop it if* most of the move is done within a minute of the report.
-2. **Bid against popular close favorites.** The exception above, but with a resting order
-   at the middle instead of paying the ask, which saves most of the 2 to 3c cost. *Test:*
-   replay fills on stored 1-minute prices, counting a fill only when the price trades
-   through. *Drop it if* the filled orders do not win more than they cost, or the total is
-   not positive both before and since August 2026.
+1. **Late player news.** Tested, see [Late news](#late-news) below: the winner price is too
+   fast, and spread markets follow it late only before the game. Real but rare: at 20 contracts
+   per market it would be worth roughly $100 a season, so it is parked.
+2. **Bid against popular close favorites.** Tested, see [Popular favorites](#popular-favorites)
+   below: positive so far, now being checked on new games. *Drop it if* 455 filled orders on
+   new games do not show a profit.
 3. **Use records to choose which 90c+ dips to buy.** The dip orders at 70c did better when
    the favorite had won 75% or more of its games: +7.1c since August against -5.1c for the
    rest, but on 40 and 49 orders (+/-13c), so this is only a hint. *Test:* report the two
@@ -79,7 +76,63 @@ form as bets on their own.
 | Data | Source | Catch |
 |---|---|---|
 | Records, favorite history | Kalshi's finished markets | None, this tool uses it |
-| NBA injuries | official.nba.com, history since 2021-22 | Some gaps, NBA terms apply |
+| NBA injuries | official.nba.com, history since 2021-22 | Not used: the NBA's terms limit downloads to personal use and bar using its statistics for gambling |
 | NHL goalies | MoneyPuck game files | Free for non-commercial use only, ask first |
 | College team ratings by day | cbbdata (Barttorvik) | Free key, terms not stated on its page |
 | Sportsbook odds | The Odds API | $30 a month |
+
+## Late news
+
+Tested on 2026-12-27. The NBA's injury reports were not used (see the table above).
+Instead, sudden jumps in Kalshi's own winner price stood in for the news, on 1-minute prices
+for the 24 hours before 1,971 NBA games. One jump in five starts in the exact minute a
+quarter-hourly injury report can come out; chance would give one in fifteen.
+
+- **Winner price: too fast.** After a jump of 3c or more, the price moved only another 0.3c
+  (before August 2026) to 0.6c (since) in the next five minutes. The spread and fee cost over
+  2c. Hockey looked the same, on 100 jumps.
+- **Totals and player markets:** some follow late, none by enough to cover the cost.
+- **Spread markets: late.** On average they had made less than half of their move by the end
+  of the minute in which the winner price jumped, and needed about ten minutes for the rest.
+
+| Winner jumped 5c or more, spread market had moved less than 1.5c | Games | Markets | Gain per contract |
+|---|---|---|---|
+| November and December 2026, where the lag was found | 16 | 115 | +1.8c (+/-1.1) |
+| Earlier games, looked at afterwards | 35 | 157 | +2.7c (+/-1.2) |
+
+The gain is the middle price 30 minutes later, minus the ask at the end of the jump minute,
+minus one fee. It is not a settled result: held to the end, results swing by 13c or more either
+way on this few games, which says nothing yet. A minute later the gain is +1.6c on both sets,
+but no longer clear of zero on the earlier games. After jumps of 3 to 5c there is nothing left.
+
+Limits: this happens in about 1 game in 40, and past data does not show how many contracts
+were on offer.
+
+**During the game the lag is gone.** On 326 NBA games since November 8, 2026, the winner price
+often moved 5c or more in one minute, but only 769 of 44,128 spread quotes had moved less than
+1.5c by the end of that minute. Buying those gave -2.2c (+/-1.9) in the first half of the games
+and +0.8c (+/-1.6) in the second half, measured five to six minutes later.
+
+The $100 is 51 games in about 1.3 seasons, 5 markets per game and 2.4c each, at 20 contracts.
+The number of contracts is an assumption.
+
+## Popular favorites
+
+Tested on 2026-12-27 on the same 1,545 games as the exception above, 1,528 of them with a
+usable price. The order is a bid for the underdog, placed 30 minutes before the start and left
+until the start. It counts as filled only if the price trades below the bid. Profit is per
+filled contract after the maker fee, held to the end.
+
+| Bid | Filled | All | Before August 2026 | Since |
+|---|---|---|---|---|
+| At the best bid | 20% | +7.7c (+/-5.5) | +7.1c (+/-6.1) | +10.7c (+/-12.7) |
+| At the middle | 28% | +4.7c (+/-4.7) | +3.6c (+/-5.1) | +11.1c (+/-12.0) |
+| 1c under the ask | 29% | +4.5c (+/-4.6) | +3.5c (+/-5.0) | +10.3c (+/-11.9) |
+
+The filled orders were not the bad ones, which is the usual trap with resting orders. But this
+is not proof: these are mostly the games in which the pattern was first found, so the numbers
+flatter it. Only new games can settle it.
+
+The rule for new games is fixed: bid at the middle, the plan written down before this test. It
+needs about 455 filled orders, or about 1,600 games, to tell +4.5c from nothing. Expect most of
+a season or longer.
