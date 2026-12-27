@@ -1,8 +1,7 @@
 # 70c and 80c favorites orders (practice mode)
 
 `tools/favorite_dips.py` runs the strategy with practice money on live Kalshi prices.
-**It cannot send a real order.** That part has not been written, on purpose: whether the
-rule makes money is still being tested.
+**It cannot send a real order.** Whether the rule makes money is still being tested.
 
 ## What it does
 
@@ -77,7 +76,7 @@ The weekly check decides whether the rule works. This program shows how it runs 
 - How Kalshi treats many waiting orders. They probably tie up cash, so the cap counts them
   in full.
 
-## Before real money
+## Real money
 
-Sending, canceling and tracking real orders still has to be built and tried on Kalshi's
-demo site. The scan, bet size, cap and daily limit carry over unchanged.
+A separate program places these orders for real, one contract each. See
+[FAVORITE_DIPS_LIVE.md](FAVORITE_DIPS_LIVE.md). This one still cannot send an order.

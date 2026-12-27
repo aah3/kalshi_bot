@@ -58,6 +58,7 @@ _CONFIG_CONSUMER_MODULES = (
     "orchestration.instance_adapter",
     "tools.parlay_shadow",
     "tools.live_score_shadow",
+    "trading.order_client",
 )
 
 
