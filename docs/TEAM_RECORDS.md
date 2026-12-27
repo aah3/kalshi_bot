@@ -49,9 +49,9 @@ is luck.
 
 Each one has a test that can end it.
 
-1. **Late player news.** First test done, see [Late news](#late-news) below: the winner price
-   is too fast, but spread markets follow it late. *Next:* record live whether there is enough
-   on offer to buy. *Drop it if* fewer than 20 contracts are usually on offer at those prices.
+1. **Late player news.** Tested, see [Late news](#late-news) below: the winner price is too
+   fast, and spread markets follow it late only before the game. Real but rare: at 20 contracts
+   per market it would be worth roughly $100 a season, so it is parked.
 2. **Bid against popular close favorites.** The exception above, but with a resting order
    at the middle instead of paying the ask, which saves most of the 2 to 3c cost. *Test:*
    replay fills on stored 1-minute prices, counting a fill only when the price trades
@@ -109,3 +109,11 @@ but no longer clear of zero on the earlier games. After jumps of 3 to 5c there i
 
 Limits: this happens in about 1 game in 40, and past data does not show how many contracts
 were on offer.
+
+**During the game the lag is gone.** On 326 NBA games since November 8, 2026, the winner price
+often moved 5c or more in one minute, but only 769 of 44,128 spread quotes had moved less than
+1.5c by the end of that minute. Buying those gave -2.2c (+/-1.9) in the first half of the games
+and +0.8c (+/-1.6) in the second half, measured five to six minutes later.
+
+The $100 is 51 games in about 1.3 seasons, 5 markets per game and 2.4c each, at 20 contracts.
+The number of contracts is an assumption.
