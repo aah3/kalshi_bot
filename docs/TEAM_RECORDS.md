@@ -52,11 +52,9 @@ Each one has a test that can end it.
 1. **Late player news.** Tested, see [Late news](#late-news) below: the winner price is too
    fast, and spread markets follow it late only before the game. Real but rare: at 20 contracts
    per market it would be worth roughly $100 a season, so it is parked.
-2. **Bid against popular close favorites.** The exception above, but with a resting order
-   at the middle instead of paying the ask, which saves most of the 2 to 3c cost. *Test:*
-   replay fills on stored 1-minute prices, counting a fill only when the price trades
-   through. *Drop it if* the filled orders do not win more than they cost, or the total is
-   not positive both before and since August 2026.
+2. **Bid against popular close favorites.** Tested, see [Popular favorites](#popular-favorites)
+   below: positive so far, now being checked on new games. *Drop it if* 455 filled orders on
+   new games do not show a profit.
 3. **Use records to choose which 90c+ dips to buy.** The dip orders at 70c did better when
    the favorite had won 75% or more of its games: +7.1c since August against -5.1c for the
    rest, but on 40 and 49 orders (+/-13c), so this is only a hint. *Test:* report the two
@@ -117,3 +115,24 @@ and +0.8c (+/-1.6) in the second half, measured five to six minutes later.
 
 The $100 is 51 games in about 1.3 seasons, 5 markets per game and 2.4c each, at 20 contracts.
 The number of contracts is an assumption.
+
+## Popular favorites
+
+Tested on 2026-12-27 on the same 1,545 games as the exception above, 1,528 of them with a
+usable price. The order is a bid for the underdog, placed 30 minutes before the start and left
+until the start. It counts as filled only if the price trades below the bid. Profit is per
+filled contract after the maker fee, held to the end.
+
+| Bid | Filled | All | Before August 2026 | Since |
+|---|---|---|---|---|
+| At the best bid | 20% | +7.7c (+/-5.5) | +7.1c (+/-6.1) | +10.7c (+/-12.7) |
+| At the middle | 28% | +4.7c (+/-4.7) | +3.6c (+/-5.1) | +11.1c (+/-12.0) |
+| 1c under the ask | 29% | +4.5c (+/-4.6) | +3.5c (+/-5.0) | +10.3c (+/-11.9) |
+
+The filled orders were not the bad ones, which is the usual trap with resting orders. But this
+is not proof: these are mostly the games in which the pattern was first found, so the numbers
+flatter it. Only new games can settle it.
+
+The rule for new games is fixed: bid at the middle, the plan written down before this test. It
+needs about 455 filled orders, or about 1,600 games, to tell +4.5c from nothing. Expect most of
+a season or longer.
