@@ -136,3 +136,30 @@ flatter it. Only new games can settle it.
 The rule for new games is fixed: bid at the middle, the plan written down before this test. It
 needs about 455 filled orders, or about 1,600 games, to tell +4.5c from nothing. Expect most of
 a season or longer.
+
+## Player track records and in-game moves
+
+Tested on 2026-12-27 on NBA points, assists and rebounds, 327 games from November 8 to
+December 26, 2026. Results come from the player's exact total, which Kalshi publishes when it
+settles a market. All prices were bought at the ask, after the taker fee, unless noted.
+
+**Track records before the game: no.** For 11,164 player games, the line priced nearest 50c was
+compared with seven measures of the player's own history: how often they passed that line this
+season and in the last five games, their average, a hot streak, the last game, and how often
+they had beaten their prices. None predicted the result better than the price in both November
+and December, and none made money in both.
+
+**During the game: a little mean reversion, no momentum, nothing to trade.**
+
+| | Points | Assists | Rebounds |
+|---|---|---|---|
+| Typical pull back in the next 15 minutes | 0.4c | 1.0c | 1.2c |
+| Average gap between bid and ask | 2.6c | 4.1c | 4.3c |
+
+The pull back is for a typical move over the last five minutes. It is clear in both months but
+far smaller than the cost, and some of it is only the quote bouncing. Measured to the final
+result there is neither momentum nor reversion: the price after a move is about right. For
+points, betting with or against moves of 8 to 30c lost money every way it was tried.
+
+Resting a bid against moves of 10c or more did worse. The filled ones lost about 8c, because
+they fill mainly when the player's price keeps going the wrong way.
