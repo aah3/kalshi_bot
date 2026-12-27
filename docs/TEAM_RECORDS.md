@@ -49,10 +49,9 @@ is luck.
 
 Each one has a test that can end it.
 
-1. **Late player news** (NBA first, then NHL goalies). Records are old news; who plays
-   tonight is not. The NBA publishes its injury report through the day and past reports
-   are archived. Line each change up with our 1-minute prices and measure how long the
-   price takes to move. *Drop it if* most of the move is done within a minute of the report.
+1. **Late player news.** First test done, see [Late news](#late-news) below: the winner price
+   is too fast, but spread markets follow it late. *Next:* record live whether there is enough
+   on offer to buy. *Drop it if* fewer than 20 contracts are usually on offer at those prices.
 2. **Bid against popular close favorites.** The exception above, but with a resting order
    at the middle instead of paying the ask, which saves most of the 2 to 3c cost. *Test:*
    replay fills on stored 1-minute prices, counting a fill only when the price trades
@@ -79,7 +78,34 @@ form as bets on their own.
 | Data | Source | Catch |
 |---|---|---|
 | Records, favorite history | Kalshi's finished markets | None, this tool uses it |
-| NBA injuries | official.nba.com, history since 2021-22 | Some gaps, NBA terms apply |
+| NBA injuries | official.nba.com, history since 2021-22 | Not used: the NBA's terms limit downloads to personal use and bar using its statistics for gambling |
 | NHL goalies | MoneyPuck game files | Free for non-commercial use only, ask first |
 | College team ratings by day | cbbdata (Barttorvik) | Free key, terms not stated on its page |
 | Sportsbook odds | The Odds API | $30 a month |
+
+## Late news
+
+Tested on 2026-12-27. The NBA's injury reports were not used (see the table above).
+Instead, sudden jumps in Kalshi's own winner price stood in for the news, on 1-minute prices
+for the 24 hours before 1,971 NBA games. One jump in five starts in the exact minute a
+quarter-hourly injury report can come out; chance would give one in fifteen.
+
+- **Winner price: too fast.** After a jump of 3c or more, the price moved only another 0.3c
+  (before August 2026) to 0.6c (since) in the next five minutes. The spread and fee cost over
+  2c. Hockey looked the same, on 100 jumps.
+- **Totals and player markets:** some follow late, none by enough to cover the cost.
+- **Spread markets: late.** On average they had made less than half of their move by the end
+  of the minute in which the winner price jumped, and needed about ten minutes for the rest.
+
+| Winner jumped 5c or more, spread market had moved less than 1.5c | Games | Markets | Gain per contract |
+|---|---|---|---|
+| November and December 2026, where the lag was found | 16 | 115 | +1.8c (+/-1.1) |
+| Earlier games, looked at afterwards | 35 | 157 | +2.7c (+/-1.2) |
+
+The gain is the middle price 30 minutes later, minus the ask at the end of the jump minute,
+minus one fee. It is not a settled result: held to the end, results swing by 13c or more either
+way on this few games, which says nothing yet. A minute later the gain is +1.6c on both sets,
+but no longer clear of zero on the earlier games. After jumps of 3 to 5c there is nothing left.
+
+Limits: this happens in about 1 game in 40, and past data does not show how many contracts
+were on offer.
