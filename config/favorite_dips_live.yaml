@@ -1,0 +1,4 @@
+# Real money. For tools/favorite_dips_live.py, see docs/FAVORITE_DIPS_LIVE.md.
+# Every order is for one contract, at 70c or 80c. That is fixed in the program.
+
+max_loss_dollars: 25       # the most this whole test can lose, and the most it can have in orders and bets at once

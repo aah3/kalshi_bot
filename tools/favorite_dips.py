@@ -27,7 +27,7 @@ from collections import Counter
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -70,6 +70,60 @@ def lowest_price(candle: dict[str, Any], side: str) -> float:
     return min((p for p in offers if p is not None), default=100.0)
 
 
+def ended_markets(fetch: Callable[..., dict], wanted: Iterable[str]) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """Those of our markets that have paid out, and those Kalshi has moved to its archive."""
+    ended, archived = {}, set()
+    tickers = sorted(set(wanted))
+    for i in range(0, len(tickers), BATCH):
+        batch = tickers[i : i + BATCH]
+        markets = fetch("/markets", tickers=",".join(batch), limit=1000).get("markets", [])
+        for ticker in set(batch) - {m["ticker"] for m in markets}:
+            try:
+                markets.append(fetch(f"/historical/markets/{ticker}")["market"])
+                archived.add(ticker)
+            except urllib.error.HTTPError:
+                say(f"no answer about {ticker}, will ask again")
+        for market in markets:
+            if market.get("status") == "finalized" and market.get("settlement_value_dollars"):
+                ended[market["ticker"]] = market
+    return ended, archived
+
+
+class DipFinder:
+    """Finds when the price went below our orders, one order per market."""
+
+    def __init__(self, fetch: Callable[..., dict], now: Callable[[], float]) -> None:
+        self._get, self._now = fetch, now
+        self._read_to: dict[str, float] = {}    # ticker -> prices already read up to here
+
+    def find(self, orders: list[Order]) -> list[tuple[Order, float]]:
+        """An order fills only when the price goes below it. At our exact price, others may be ahead of us."""
+        now, fills = self._now(), []
+        orders = sorted(orders, key=lambda o: self._read_to.get(o.ticker, o.placed))
+        for i in range(0, len(orders), BATCH):
+            left = {o.ticker: o for o in orders[i : i + BATCH]}
+            begin = min(self._read_to.get(t, o.placed) for t, o in left.items())
+            while left and begin < now:
+                end = min(begin + WINDOW, now)
+                answer = self._get("/markets/candlesticks", market_tickers=",".join(left), start_ts=int(begin),
+                                   end_ts=math.ceil(end), period_interval=1)
+                for market in answer.get("markets", []):
+                    order = left.get(market["market_ticker"])
+                    if order is None:
+                        continue
+                    for candle in market.get("candlesticks", []):
+                        at = candle["end_period_ts"]
+                        # Skip the minute we ordered in: its low may be from before the order.
+                        if at - 60 >= order.placed and lowest_price(candle, order.side) < order.price:
+                            fills.append((order, at))
+                            del left[order.ticker]
+                            break
+                begin = end
+            for ticker, order in left.items():
+                self._read_to[ticker] = max(order.placed, now - OVERLAP)
+        return fills
+
+
 def load_account(folder: Path, settings: Settings, price: int = 70) -> Account:
     """Rebuild the open orders and the bankroll from the saved lines."""
     account = Account(settings, price)
@@ -95,7 +149,7 @@ class Trader(Recorder):
                  now: Callable[[], float] = time.time, price: int = 70) -> None:
         super().__init__(folder, fetch, now)
         self.account = load_account(folder, settings, price)
-        self._read_to: dict[str, float] = {}    # ticker -> prices already read up to here
+        self._dips = DipFinder(fetch, now)
 
     # Recorder calls these two for each game that is due.
     def _decide(self, markets: list[dict[str, Any]]) -> dict[str, Any]:
@@ -124,9 +178,9 @@ class Trader(Recorder):
     def follow_orders(self) -> None:
         """Fill, settle and cancel. Prices come from one-minute candles, so a dip is
         found even if the program was off when it happened."""
-        ended, archived = self._ended_markets()
+        ended, archived = ended_markets(self._get, self.account.open)
         waiting = [o for o in self.account.open.values() if o.filled is None and o.ticker not in archived]
-        for order, at in self._find_fills(waiting):
+        for order, at in self._dips.find(waiting):
             self._fill(order, at)
         # Oldest first, so the bankroll grows in the order the games ended.
         for ticker, market in sorted(ended.items(), key=lambda item: item[1]["close_time"]):
@@ -157,51 +211,6 @@ class Trader(Recorder):
         self._log("cancel", order.ticker, self._now(), why=why)
         del self.account.open[order.ticker]
         say(f"cancel {order.ticker} at {order.price}c: {why}")
-
-    def _ended_markets(self) -> tuple[dict[str, dict[str, Any]], set[str]]:
-        """Markets of ours that have paid out, and those Kalshi has moved to its archive."""
-        ended, archived = {}, set()
-        tickers = sorted(self.account.open)
-        for i in range(0, len(tickers), BATCH):
-            batch = tickers[i : i + BATCH]
-            markets = self._get("/markets", tickers=",".join(batch), limit=1000).get("markets", [])
-            for ticker in set(batch) - {m["ticker"] for m in markets}:
-                try:
-                    markets.append(self._get(f"/historical/markets/{ticker}")["market"])
-                    archived.add(ticker)
-                except urllib.error.HTTPError:
-                    say(f"no answer about {ticker}, will ask again")
-            for market in markets:
-                if market.get("status") == "finalized" and market.get("settlement_value_dollars"):
-                    ended[market["ticker"]] = market
-        return ended, archived
-
-    def _find_fills(self, orders: list[Order]) -> list[tuple[Order, float]]:
-        """An order fills only when the price goes below it. At our exact price, others may be ahead of us."""
-        now, fills = self._now(), []
-        orders = sorted(orders, key=lambda o: self._read_to.get(o.ticker, o.placed))
-        for i in range(0, len(orders), BATCH):
-            left = {o.ticker: o for o in orders[i : i + BATCH]}
-            begin = min(self._read_to.get(t, o.placed) for t, o in left.items())
-            while left and begin < now:
-                end = min(begin + WINDOW, now)
-                answer = self._get("/markets/candlesticks", market_tickers=",".join(left), start_ts=int(begin),
-                                   end_ts=math.ceil(end), period_interval=1)
-                for market in answer.get("markets", []):
-                    order = left.get(market["market_ticker"])
-                    if order is None:
-                        continue
-                    for candle in market.get("candlesticks", []):
-                        at = candle["end_period_ts"]
-                        # Skip the minute we ordered in: its low may be from before the order.
-                        if at - 60 >= order.placed and lowest_price(candle, order.side) < order.price:
-                            fills.append((order, at))
-                            del left[order.ticker]
-                            break
-                begin = end
-            for ticker, order in left.items():
-                self._read_to[ticker] = max(order.placed, now - OVERLAP)
-        return fills
 
 
 def say(text: str) -> None:

@@ -4,6 +4,7 @@ Production-grade automated trading system for [Kalshi](https://kalshi.com) binar
 
 ### Recent updates
 
+- **One-contract test with real money (2026-12-27)** — `tools/favorite_dips_live.py` places the 70c and 80c favorites orders for real, one contract each, with a $25 cap on the whole test. It asks for a typed YES. See [docs/FAVORITE_DIPS_LIVE.md](docs/FAVORITE_DIPS_LIVE.md).
 - **80c practice order (2026-12-26)** — the favorites practice run now also orders the same games at 80c, with its own bankroll and record.
 - **Team records (2026-12-26)** — `tools/team_records.py` shows each team's season record, how often it was the favorite and how often it then won, next to today's prices. On 18,618 past games this did not beat the price. It places nothing. See [docs/TEAM_RECORDS.md](docs/TEAM_RECORDS.md).
 - **70c favorites strategy, practice mode (2026-12-25)** — `tools/favorite_dips.py` finds every game winner favorite at 90c or more, orders it at 70c with practice money, and follows it to the end of the game, with a bet size, a cap on money committed and a daily loss limit. It places nothing. See [docs/FAVORITE_DIPS.md](docs/FAVORITE_DIPS.md).
