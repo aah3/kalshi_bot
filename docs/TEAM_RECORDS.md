@@ -163,3 +163,32 @@ points, betting with or against moves of 8 to 30c lost money every way it was tr
 
 Resting a bid against moves of 10c or more did worse. The filled ones lost about 8c, because
 they fill mainly when the player's price keeps going the wrong way.
+
+## Games where a key player sits out
+
+Tested on 2026-12-27 on past NBA games: January to June 2026, and October to December 26, 2026.
+**No strategy came out of it.** When a team is missing one of its two best scorers, the price
+30 minutes before the start is about right.
+
+Kalshi's own player markets show who sat out: the result says "Confirmed DNP", or a player who
+normally has a market has none that day. A key player is one of the team's top two scorers so
+far that season, with an average of 14 points or more. Games where the opponent was also
+missing one are left out. "Result minus price" is how much more often the team won, or covered
+the spread, than its price said.
+
+| Missing | Games | Winner market | Spread market |
+|---|---|---|---|
+| Leading scorer | 132 | +4.3 points (+/-7.6) | +5.5 points (+/-8.7) |
+| Either of the top two scorers | 246 | -0.2 points (+/-5.5) | -1.6 points (+/-6.3) |
+
+- Neither backing the short-handed team nor betting against it was shown to pay after the fee,
+  in either period. The +4.3 is within luck, and came mostly from this season (+7.2, against
+  +0.9 before).
+- Splitting by first game missed or later ones, and by favorite or underdog, showed nothing
+  clear. Those groups have 36 to 68 games each.
+- The team's price fell about 2.4c over the 12 hours before the start when its leading scorer
+  sat out. That is not a trade: these games were picked knowing the player would miss.
+
+Limits: the ranges are wide, so an edge of several cents could still be hiding. Before this
+season fewer players had markets, so who was missing is less certain, and points were estimated
+from which lines were passed.
