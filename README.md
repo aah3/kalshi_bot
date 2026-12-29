@@ -4,6 +4,7 @@ Production-grade automated trading system for [Kalshi](https://kalshi.com) binar
 
 ### Recent updates
 
+- **Practice bet sizes (2026-12-29)** — the favorites practice run now bets 0.5% of its bankroll per order, double on favorites starting at 95c or more and half on tennis, and `report` compares that with the same bet on every game. The real money test is unchanged. See [docs/FAVORITE_DIPS.md](docs/FAVORITE_DIPS.md).
 - **One-contract test with real money (2026-12-27)** — `tools/favorite_dips_live.py` places the 70c and 80c favorites orders for real, one contract each, with a $25 cap on the whole test. It asks for a typed YES. See [docs/FAVORITE_DIPS_LIVE.md](docs/FAVORITE_DIPS_LIVE.md).
 - **80c practice order (2026-12-26)** — the favorites practice run now also orders the same games at 80c, with its own bankroll and record.
 - **Team records (2026-12-26)** — `tools/team_records.py` shows each team's season record, how often it was the favorite and how often it then won, next to today's prices. On 18,618 past games this did not beat the price. It places nothing. See [docs/TEAM_RECORDS.md](docs/TEAM_RECORDS.md).
