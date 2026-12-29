@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import re
 import threading
@@ -353,6 +354,59 @@ def test_a_game_is_not_closed_while_its_order_still_looks_open(game):
 def test_needs_a_typed_yes(tmp_path, capsys, answer, started):
     assert live.confirm(live.Book(tmp_path, 2500), "cash", lambda _: answer) is started
     assert "can lose at most $25.00" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("error, saved", [
+    (KeyboardInterrupt(), "stopped with Ctrl+C"),
+    (live.Halt("Kalshi shows a different order"), "STOPPED: Kalshi shows a different order."),
+    (AccessRefused("no key"), "STOPPED: no key."),
+    (TypeError("bad answer"), "TypeError: bad answer"),
+])
+def test_why_it_stopped_is_saved(game, monkeypatch, capsys, error, saved):
+    def fail():
+        raise error
+
+    monkeypatch.setattr(live, "live_dir", lambda: game.folder)
+    monkeypatch.setattr(live, "confirm", lambda *_: True)
+    monkeypatch.setattr(live, "LiveTest", lambda *_: game.test)
+    monkeypatch.setattr(live, "cash_lines", lambda *_: "cash: $123")
+    monkeypatch.setattr(game.test, "follow_orders", fail)
+    with pytest.raises((KeyboardInterrupt, SystemExit, TypeError)):
+        live.run(2500, game.exchange, 0)
+    log = (game.folder / "log.txt").read_text(encoding="utf-8")
+    assert "started" in log and saved in log and "2 orders are still waiting" in log
+    assert "$123" not in log
+    assert "2 orders are still waiting" in capsys.readouterr().out
+    assert len(game.exchange.sent) == 2
+
+
+def test_log_keeps_messages_of_shared_code_and_a_bad_file_does_not_stop_it(tmp_path, capsys):
+    with live.saved_output(tmp_path):
+        print("[favorites] GAME: TimeoutError()")
+    log = (tmp_path / "log.txt").read_text(encoding="utf-8")
+    assert "GAME: TimeoutError()" in log and "finished" in log
+    (tmp_path / "log.txt").unlink()
+    (tmp_path / "log.txt").mkdir()      # cannot be written
+    with live.saved_output(tmp_path):
+        print("still running")
+    assert "still running" in capsys.readouterr().out
+
+
+def test_long_log_is_set_aside_at_the_next_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(live, "LOG_LIMIT", 10)
+    (tmp_path / "log.txt").write_text("older messages")
+    with live.saved_output(tmp_path):
+        pass
+    assert (tmp_path / "log.old.txt").read_text() == "older messages"
+    assert "started" in (tmp_path / "log.txt").read_text()
+
+
+def test_an_answer_cut_short_is_tried_again(capsys):
+    def cut_short():
+        raise http.client.IncompleteRead(b"{")
+
+    assert live.attempt(cut_short) is False
+    assert "IncompleteRead" in capsys.readouterr().out
 
 
 def test_demo_check_passes_on_a_working_exchange(monkeypatch, capsys):
