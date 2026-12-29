@@ -30,9 +30,12 @@ ORDER_PRICES = (70, 80)      # cents, each with its own account
 @dataclass(frozen=True)
 class Settings:
     bankroll_dollars: float = 1000
-    bet_pct: float = 1
+    bet_pct: float = 0.5
     max_committed_pct: float = 25
     daily_loss_pct: float = 5
+    high_start_cents: float = 95    # favorites starting here or higher get a bigger bet
+    high_start_times: float = 2
+    tennis_times: float = 0.5
 
     def __post_init__(self) -> None:
         for f in fields(self):
@@ -41,8 +44,13 @@ class Settings:
                 raise ValueError(f"{f.name} must be a number above 0, not {value!r}")
             if f.name.endswith("_pct") and value > 100:
                 raise ValueError(f"{f.name} cannot be over 100")
-        if self.bet_pct > self.max_committed_pct:
-            raise ValueError("bet_pct is over max_committed_pct, so no order would ever fit")
+        if self.bet_pct * max(1, self.high_start_times) * max(1, self.tennis_times) > self.max_committed_pct:
+            raise ValueError("the largest bet is over max_committed_pct, so it would never fit")
+
+    def times(self, start: float, tennis: bool) -> float:
+        """How many normal bets to put on this favorite. start is its price before the game, in dollars."""
+        high = round(100 * start, 2) >= self.high_start_cents
+        return (self.high_start_times if high else 1) * (self.tennis_times if tennis else 1)
 
 
 def load_settings(path: str | Path) -> Settings:
@@ -65,6 +73,7 @@ class Order:
     placed: float
     filled: float | None = None
     price: int = 70         # cents; lines saved before the 80c order existed have no price
+    base: int = 0           # contracts in a normal bet at that moment; 0 on lines saved when all bets were normal
 
     @property
     def cost_cents(self) -> int:
@@ -105,14 +114,19 @@ class Account:
         today = sum(profit for at, profit in self.booked if at >= day)
         return -today >= (self.bankroll_cents - today) * self.settings.daily_loss_pct / 100
 
-    def size(self, now: float) -> tuple[int, str]:
-        """How many contracts to order now. If 0, the second value says why."""
-        if self.daily_loss_reached(now):
-            return 0, "daily loss limit"
-        budget = self.bankroll_cents * self.settings.bet_pct / 100
+    def contracts(self, times: float = 1) -> int:
+        """What this many normal bets buy, fee included."""
+        budget = self.bankroll_cents * self.settings.bet_pct * times / 100
         contracts = max(0, int(budget // self.price))
         while contracts and order_cost(contracts, self.price) > budget:
             contracts -= 1
+        return contracts
+
+    def size(self, now: float, times: float = 1) -> tuple[int, str]:
+        """How many contracts to order now. If 0, the second value says why."""
+        if self.daily_loss_reached(now):
+            return 0, "daily loss limit"
+        contracts = self.contracts(times)
         if not contracts:
             return 0, "bankroll too small"
         if self.committed_cents + order_cost(contracts, self.price) > self.bankroll_cents * self.settings.max_committed_pct / 100:

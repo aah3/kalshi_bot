@@ -46,9 +46,28 @@ In `config/favorite_dips.yaml`. Each account gets these separately:
 | Setting | Default | Meaning |
 |---|---|---|
 | `bankroll_dollars` | 1000 | Practice money to start with |
-| `bet_pct` | 1 | Cost of one order with its fee, as a share of the current bankroll, rounded down to whole contracts |
+| `bet_pct` | 0.5 | Cost of one normal order with its fee, as a share of the current bankroll, rounded down to whole contracts |
 | `max_committed_pct` | 25 | Most money in waiting orders and open bets together. A game that would go over it is skipped |
 | `daily_loss_pct` | 5 | After losing this share of the day's starting bankroll, it cancels waiting orders and buys nothing until 6 AM US Eastern. Open bets are held |
+| `high_start_cents` | 95 | A favorite priced here or higher before the game gets a bigger bet |
+| `high_start_times` | 2 | How many normal bets it gets |
+| `tennis_times` | 0.5 | How many normal bets a tennis favorite gets. One with a high start gets both, 2 x 0.5 = 1 |
+
+### Bigger and smaller bets (on trial since 2026-12-29)
+
+On a $1,000 bankroll a normal order is about $5, a 95c+ favorite gets about $10 and tennis
+about $2.50. On past games in the main leagues, profit per dollar bet was:
+
+| Start price | 70c, before Aug | 70c, since Aug | 80c, before Aug | 80c, since Aug |
+|---|---|---|---|---|
+| 95c or more | +26.5% ± 8.0 | +14.2% ± 8.5 | +15.0% ± 5.0 | +9.1% ± 5.0 |
+| Below 95c | +15.0% ± 4.7 | +3.3% ± 4.1 | +8.0% ± 3.0 | +2.9% ± 2.4 |
+
+The pattern was found on those same games, so it is not proven. `report` therefore shows
+what the same bet on every game would have made, and the results for 95c+, 96c+, below 95c,
+tennis and other sports. It counts only orders placed since the sizes differ. Each saved
+order keeps the normal size in `base`. The real money test is not affected: it stays at one
+contract per order.
 
 `max_committed_pct` is also the most the strategy can lose if every open order fills and
 loses. On the 2,971 past orders since August, a 25% cap skipped 57 (2%), 15% skipped 386

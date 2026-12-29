@@ -2,6 +2,11 @@
 # The betting rule itself is fixed in strategy/favorite_dips.py.
 
 bankroll_dollars: 1000     # practice money to start with
-bet_pct: 1                 # cost of one order, as a share of the current bankroll
+bet_pct: 0.5               # cost of one normal order, as a share of the current bankroll
 max_committed_pct: 25      # most money in waiting orders and open bets together
 daily_loss_pct: 5          # stop buying for the day after losing this much (resets at 6 AM US Eastern)
+
+# Bigger and smaller bets, on trial. `report` compares them with the same bet on every game.
+high_start_cents: 95       # a favorite priced here or higher before the game
+high_start_times: 2        # gets this many normal bets
+tennis_times: 0.5          # tennis gets this many (a high start in tennis gets both: 2 x 0.5 = 1)

@@ -18,6 +18,7 @@ Files go to data/favorite_dips/ for 70c and data/favorite_dips/80c/ (KALSHI_DATA
 from __future__ import annotations
 
 import argparse
+import http.client
 import math
 import os
 import sys
@@ -33,8 +34,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
 from orchestration.instance_lock import acquire_instance_lock
-from strategy.favorite_dips import ORDER_PRICES, Account, Order, Settings, choose, load_settings
-from tools.favorites_shadow import LIST_EVERY, Recorder, append_line, get, pick, read_lines
+from strategy.favorite_dips import ORDER_PRICES, Account, Order, Settings, choose, load_settings, order_cost
+from tools.favorites_shadow import LIST_EVERY, TENNIS, Recorder, append_line, get, pick, read_lines
 
 SETTINGS_FILE = Path(__file__).resolve().parent.parent / "config" / "favorite_dips.yaml"
 POLL_SECONDS = 60
@@ -157,11 +158,13 @@ class Trader(Recorder):
         if choice is None:
             return {}
         now = self._now()
-        contracts, skipped = self.account.size(now)
+        times = self.account.settings.times(choice["middle"], bool(TENNIS.match(choice["ticker"])))
+        contracts, skipped = self.account.size(now, times)
         if skipped:
             return {"skipped": skipped, "ticker": choice["ticker"]}
         return {"order": asdict(Order(choice["ticker"], markets[0]["event_ticker"], choice["side"],
-                                      choice["middle"], contracts, now, price=self.account.price))}
+                                      choice["middle"], contracts, now, price=self.account.price,
+                                      base=self.account.contracts()))}
 
     def _save(self, line: dict[str, Any]) -> None:
         super()._save(line)
@@ -225,7 +228,7 @@ def attempt(step: Callable[[], None]) -> bool:
     try:
         step()
         return True
-    except (OSError, ValueError) as exc:    # no connection, or an answer cut short
+    except (OSError, ValueError, http.client.HTTPException) as exc:    # no connection, or an answer cut short
         say(f"{exc!r}, trying again in a minute")
         return False
 
@@ -264,6 +267,40 @@ def status(trader: Trader) -> str:
             + (f", next game check {datetime.fromtimestamp(upcoming):%b %d %H:%M}" if upcoming else ""))
 
 
+def size_report(orders: dict[str, Order], bets: list[dict[str, Any]]) -> list[str]:
+    """Do the bigger and smaller bets help? Only orders placed since bets have different sizes."""
+    rows = [(orders[b["ticker"]], b["paid"]) for b in bets if orders[b["ticker"]].base]
+    if not any(o.base for o in orders.values()):
+        return []
+
+    def result(rows: list[tuple[Order, float]], normal: bool = False) -> str:
+        if not rows:
+            return "nothing to compare yet"
+        sizes = [o.base if normal else o.contracts for o, _ in rows]
+        spent = sum(order_cost(n, o.price) for n, (o, _) in zip(sizes, rows))
+        profit = sum(round(n * paid * 100) for n, (_, paid) in zip(sizes, rows)) - spent
+        return f"profit {dollars(profit)} on {dollars(spent)} spent ({100 * profit / spent:+.1f}%)"
+
+    def group(name: str, wanted: Callable[[Order], bool]) -> str:
+        some = [(o, paid) for o, paid in rows if wanted(o)]
+        return f"  {name}: {len(some)} finished, {sum(paid > 0.5 for _, paid in some)} won, " + result(some, normal=True)
+
+    def tennis(o: Order) -> bool:
+        return bool(TENNIS.match(o.ticker))
+
+    return [
+        f"Bet sizes, {len(rows)} finished bets since they differ by game:",
+        f"  Our sizes: {result(rows)}",
+        f"  Same size on all: {result(rows, normal=True)}",
+        "  Compare the percentages. The groups below count every bet at the same size:",
+        group("Started at 95c or more", lambda o: round(100 * o.start, 2) >= 95),
+        group("Started at 96c or more (also in the line above)", lambda o: round(100 * o.start, 2) >= 96),
+        group("Started below 95c", lambda o: round(100 * o.start, 2) < 95),
+        group("Tennis", tennis),
+        group("Other sports", lambda o: not tennis(o)),
+    ]
+
+
 def format_report(folder: Path, settings: Settings, price: int = 70) -> str:
     checks, lines = read_lines(folder / "checks.jsonl"), read_lines(folder / "orders.jsonl")
     account = load_account(folder, settings, price)
@@ -290,6 +327,8 @@ def format_report(folder: Path, settings: Settings, price: int = 70) -> str:
         need = price + 100 * config.FEE_MAKER_RATE * price / 100 * (1 - price / 100)
         text.append(f"Won {100 * sum(b['paid'] for b in bets) / len(bets):.1f}% of finished bets, "
                     f"needs {need:.1f}% to break even. Do not judge it before 600 bets.")
+    orders = {c["order"]["ticker"]: Order(**c["order"]) for c in checks if c.get("order")}
+    text += size_report(orders, bets)
     return "\n".join(text)
 
 
