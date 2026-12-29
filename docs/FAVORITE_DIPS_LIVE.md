@@ -85,6 +85,23 @@ the $25.
 
 ## When something goes wrong
 
+Look at the end of `data/favorite_dips_live/log.txt`. It keeps everything `run` shows in its
+window after you type YES, and the reason it stopped:
+
+```powershell
+Get-Content data\favorite_dips_live\log.txt -Tail 40
+```
+
+| The log ends with | Meaning |
+|---|---|
+| `stopped with Ctrl+C` | You stopped it |
+| `STOPPED: ...` | It stopped itself, for the reason shown |
+| `CRASHED` and more lines | An error in the program. The last line names it |
+| Anything else | The window was closed, it got stuck, or the PC went to sleep or off |
+
+While it runs, it adds a line at least about every 15 minutes, so the last time in the file
+shows when it stopped.
+
 - **No clear answer to an order.** It is never sent twice. The program looks it up by its
   own id, and counts its money until Kalshi has answered.
 - **Kalshi refuses the key, or shows a different order than we sent.** The program stops.

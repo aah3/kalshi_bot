@@ -15,23 +15,27 @@ with itself.
   python tools/favorite_dips_live.py cancel       # take back every waiting order of this test
 
 It only ever buys one contract per order, never sells, and only cancels its own orders.
-Files go to data/favorite_dips_live/ (KALSHI_DATA_DIR). See docs/FAVORITE_DIPS_LIVE.md.
+Files go to data/favorite_dips_live/ (KALSHI_DATA_DIR). What run says, and why it stopped, is
+in log.txt there. See docs/FAVORITE_DIPS_LIVE.md.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import http.client
 import json
 import math
 import os
 import sys
 import time
+import traceback
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator, TextIO
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -52,6 +56,7 @@ LOOKS_BEFORE_MISSING = 3        # an order with no clear answer is given up afte
 SECONDS_BEFORE_MISSING = 300    # and this long
 EARLY_SECONDS = 300             # canceled this long before the end: not a fair comparison
 PAST_WIN_RATE = {70: 73.7, 80: 83.2}    # unused past games since August 2026
+LOG_LIMIT = 5_000_000           # bytes. A longer log is set aside at the next start
 PARTS = {0: "football, hockey, soccer, fighting, esports, cricket", 3: "basketball, tennis, baseball"}
 
 
@@ -326,11 +331,56 @@ def say(text: str) -> None:
     print(f"[REAL] {datetime.now():%b %d %H:%M} {text}", flush=True)
 
 
+class SavedOutput:
+    """Writes to log.txt first and then to the window, so the file has the line even if the window is stuck."""
+
+    def __init__(self, path: Path, window: TextIO) -> None:
+        self._path, self._window = path, window
+
+    def save(self, text: str) -> None:
+        with contextlib.suppress(OSError):      # a full disk or a locked file must not stop the orders
+            with self._path.open("a", encoding="utf-8") as fh:
+                fh.write(text)
+
+    def write(self, text: str) -> int:
+        self.save(text)
+        return self._window.write(text)
+
+    def flush(self) -> None:
+        self._window.flush()
+
+
+@contextlib.contextmanager
+def saved_output(folder: Path) -> Iterator[None]:
+    """Keep everything printed inside, and the reason it ended. A closed window or a PC that
+    went off leaves no reason: then the log just ends."""
+    path = folder / "log.txt"
+    with contextlib.suppress(OSError):
+        if path.stat().st_size > LOG_LIMIT:
+            path.replace(folder / "log.old.txt")
+    out = SavedOutput(path, sys.stdout)
+    with contextlib.redirect_stdout(out):
+        say("started")
+        try:
+            yield
+        except KeyboardInterrupt:
+            say("stopped with Ctrl+C")
+            raise
+        except SystemExit as exc:       # Python shows this one and the next in the window itself
+            out.save(f"{datetime.now():%b %d %H:%M} {exc}\n")
+            raise
+        except BaseException:
+            out.save(f"{datetime.now():%b %d %H:%M} CRASHED\n{traceback.format_exc()}")
+            raise
+        say("finished")
+
+
 def attempt(step: Callable[[], None]) -> bool:
     try:
         step()
         return True
-    except (OSError, ValueError, KeyError) as exc:      # no connection, or an answer cut short
+    # No connection, or an answer cut short. HTTPException is not an OSError.
+    except (OSError, ValueError, KeyError, http.client.HTTPException) as exc:
         say(f"{exc!r}, trying again in a minute")
         return False
 
@@ -369,6 +419,11 @@ def run(cap_cents: int, client: OrderClient, minutes: float) -> None:
     test = LiveTest(live_dir(), cap_cents, client)
     if not confirm(test.book, cash_lines(client, cap_cents)):
         raise SystemExit("[REAL] Not started. No order was sent.")
+    with saved_output(live_dir()):
+        follow(test, minutes)
+
+
+def follow(test: LiveTest, minutes: float) -> None:
     stop_at = time.monotonic() + minutes * 60 if minutes else math.inf
     next_list = 0.0
     try:
