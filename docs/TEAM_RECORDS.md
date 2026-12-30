@@ -137,6 +137,9 @@ The rule for new games is fixed: bid at the middle, the plan written down before
 needs about 455 filled orders, or about 1,600 games, to tell +4.5c from nothing. Expect most of
 a season or longer.
 
+Since 2026-12-30 `tools/underdog_bids.py` also runs the rule live in practice mode, to see whether
+the bids would really fill. See [UNDERDOG_BIDS.md](UNDERDOG_BIDS.md).
+
 ## Player track records and in-game moves
 
 Tested on 2026-12-27 on NBA points, assists and rebounds, 327 games from November 8 to

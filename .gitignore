@@ -23,6 +23,7 @@ data/*.jsonl
 data/favorites/
 data/favorite_dips/
 data/favorite_dips_live/
+data/underdog_bids/
 data/parlay_shadow/
 data/live_score/
 testing.txt
