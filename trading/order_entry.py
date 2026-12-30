@@ -45,6 +45,7 @@ from trading.position_parse import format_contract_qty
 from discovery.market_client import MarketClient, OrderBookSnapshot
 from discovery.orderbook_parse import market_order_yes_price, worst_market_fill_price
 from execution.rate_limiter import BucketType, RateLimiter
+from kalshi_time import parse_time
 from logging_.structured_logger import logger
 from trading.kalshi_order_v2 import (
     CANCEL_ORDER_V2_PATH,
@@ -640,7 +641,7 @@ class OrderEntry:
             if not v:
                 return None
             try:
-                return datetime.fromisoformat(v.replace("Z", "+00:00"))
+                return parse_time(v)
             except ValueError:
                 return None
 

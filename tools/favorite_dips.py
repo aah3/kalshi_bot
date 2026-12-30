@@ -33,6 +33,7 @@ from typing import Any, Callable, Iterable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
+from kalshi_time import parse_time
 from orchestration.instance_lock import acquire_instance_lock
 from strategy.favorite_dips import ORDER_PRICES, Account, Order, Settings, choose, load_settings, order_cost
 from tools.favorites_shadow import LIST_EVERY, TENNIS, Recorder, append_line, get, pick, read_lines
@@ -54,7 +55,7 @@ def practice_dir(price: int = 70) -> Path:
 
 
 def timestamp(text: str) -> float:
-    return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    return parse_time(text).timestamp()
 
 
 def lowest_price(candle: dict[str, Any], side: str) -> float:

@@ -38,6 +38,7 @@ import aiohttp
 import config
 from credentials.credential_manager import CredentialManager
 from execution.rate_limiter import BucketType, RateLimiter
+from kalshi_time import parse_time
 from logging_.structured_logger import logger
 
 
@@ -951,7 +952,7 @@ class MarketClient:
             if not val:
                 return None
             try:
-                return datetime.fromisoformat(val.replace("Z", "+00:00"))
+                return parse_time(val)
             except (ValueError, AttributeError):
                 return None
 

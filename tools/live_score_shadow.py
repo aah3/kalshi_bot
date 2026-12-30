@@ -44,6 +44,7 @@ from discovery.live_score_shadow import (
     share_already_priced,
     split_teams,
 )
+from kalshi_time import parse_time
 from tools.parlay_shadow import ReadOnlyClient
 
 FIND_GAMES_EVERY = 300.0        # seconds
@@ -65,7 +66,7 @@ def shadow_dir() -> Path:
 
 
 def _start(milestone: dict[str, Any]) -> datetime:
-    return datetime.fromisoformat(milestone["start_date"].replace("Z", "+00:00"))
+    return parse_time(milestone["start_date"])
 
 
 async def clock_error(session: aiohttp.ClientSession, samples: int = 5) -> float:

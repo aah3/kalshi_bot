@@ -33,6 +33,7 @@ from typing import Any, Callable, Iterable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
+from kalshi_time import parse_time
 from tools.favorites_shadow import get
 
 # First day of the current regular season: set a new date each season. Earlier games (preseason, last season) are left out.
@@ -55,7 +56,7 @@ def records_dir() -> Path:
 
 
 def timestamp(text: str) -> int:
-    return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
+    return int(parse_time(text).timestamp())
 
 
 def game_day(event: str) -> str:
