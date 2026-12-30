@@ -154,6 +154,8 @@ def append_line(path: Path, line: dict[str, Any]) -> None:
 
 
 class Recorder:
+    series = SERIES
+
     def __init__(self, folder: Path, fetch: Callable[..., dict] = get, now: Callable[[], float] = time.time) -> None:
         self._folder, self._get, self._now = folder, fetch, now
         self._done = {line["event"] for line in read_lines(folder / "checks.jsonl")}
@@ -161,7 +163,7 @@ class Recorder:
         self.checked = self.picked = self.missed = 0
 
     def list_games(self) -> None:
-        for series in SERIES:
+        for series in self.series:
             cursor = ""
             while True:
                 page = self._get("/markets", status="open", series_ticker=series, limit=1000,
