@@ -39,6 +39,7 @@ from typing import Any, Callable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
+from kalshi_time import parse_time
 
 MIN_MIDDLE = 0.90
 TENNIS_MIDDLE = 0.95
@@ -100,7 +101,7 @@ def check_time(market: dict[str, Any]) -> float | None:
     if not end:
         return None
     hours = 9.0 if NO_START_TIME.match(market["ticker"]) else 3.5
-    return datetime.fromisoformat(end.replace("Z", "+00:00")).timestamp() - hours * HOUR
+    return parse_time(end).timestamp() - hours * HOUR
 
 
 def pick(markets: list[dict[str, Any]]) -> list[dict[str, Any]]:

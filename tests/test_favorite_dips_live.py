@@ -323,6 +323,12 @@ def test_only_kalshi_decides_what_filled(game):
     assert "100.0% of 1, against 83.2%" in text and "+19.6c per contract" in text
 
 
+def test_time_with_a_dropped_zero_does_not_hold_up_the_program(game):
+    order = game.exchange.at(70)
+    order.update(status="canceled", last_update_time="2026-12-29T21:12:38.46444Z")
+    assert game.step(START + 120)[70].status == "canceled"
+
+
 def test_loser_counts_as_filled_by_price_and_lost_money_is_booked(game):
     game.exchange.fill(70)
     game.exchange.fill(80)

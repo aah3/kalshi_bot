@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Sequence
 
+from kalshi_time import parse_time
+
 MIN_LEGS = 2
 MAX_LEGS = 8
 MARGINS = (0.0, 0.02, 0.04, 0.06, 0.10)
@@ -28,10 +30,6 @@ COMBO_MAKER_FEE_RATE = 0.035
 SALE_WINDOW_SECONDS = 60.0
 
 _TICK = 0.001
-
-
-def parse_time(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def game_key(market_ticker: str) -> str:
