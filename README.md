@@ -4,6 +4,7 @@ Production-grade automated trading system for [Kalshi](https://kalshi.com) binar
 
 ### Recent updates
 
+- **Entertainment long shots, practice mode (2026-12-31)** — `tools/entertainment_longshots.py` watches entertainment markets every hour and, the first time a YES contract costs about 4 to 12c, orders NO at the best bid for 24 hours. It counts who is ahead of us, to see whether the orders would really fill and pay. It places nothing. See [docs/ENTERTAINMENT_LONGSHOTS.md](docs/ENTERTAINMENT_LONGSHOTS.md).
 - **Bids against popular favorites, practice mode (2026-12-30)** — `tools/underdog_bids.py` bids for the underdog in the last 30 minutes before the start, against 50 to 70c favorites that won 80% or more of their games as favorite. It counts who is ahead of us, to see whether the bids would really fill. It places nothing. See [docs/UNDERDOG_BIDS.md](docs/UNDERDOG_BIDS.md).
 - **Practice bet sizes (2026-12-29)** — the favorites practice run now bets 0.5% of its bankroll per order, double on favorites starting at 95c or more and half on tennis, and `report` compares that with the same bet on every game. The real money test is unchanged. See [docs/FAVORITE_DIPS.md](docs/FAVORITE_DIPS.md).
 - **One-contract test with real money (2026-12-27)** — `tools/favorite_dips_live.py` places the 70c and 80c favorites orders for real, one contract each, with a $25 cap on the whole test. It asks for a typed YES. See [docs/FAVORITE_DIPS_LIVE.md](docs/FAVORITE_DIPS_LIVE.md).
